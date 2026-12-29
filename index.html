@@ -12,46 +12,51 @@
         <div id="ui">
             <div id="top-bar">
                 <div id="resources">
-                    <span>🪵 <b id="wood">400</b></span>
-                    <span>🍖 <b id="food">400</b></span>
-                    <span>🪙 <b id="gold">200</b></span>
-                    <span>🪨 <b id="stone">200</b></span>
-                    <span>⛓️ <b id="iron">100</b></span>
-                    <span>👥 <b id="pop">0/15</b></span>
+                    <div class="res-item"><span class="res-icon">🪵</span><b id="wood">500</b></div>
+                    <div class="res-item"><span class="res-icon">🍖</span><b id="food">500</b></div>
+                    <div class="res-item"><span class="res-icon">🪙</span><b id="gold">250</b></div>
+                    <div class="res-item"><span class="res-icon">🪨</span><b id="stone">250</b></div>
+                    <div class="res-item"><span class="res-icon">⛓️</span><b id="iron">150</b></div>
+                    <div class="res-item"><span class="res-icon">👥</span><b id="pop">0/15</b></div>
                 </div>
                 <div id="game-title">⚔️ IMPERIO GLOBAL</div>
-                <div id="age-info">🏰 <b id="age-name">Edad Oscura</b></div>
+                <div id="right-info">
+                    <div id="age-info">🏰 <b id="age-name">Edad Oscura</b></div>
+                    <div id="enemy-info">🕊️ Enemigos: <b id="enemy-count">0</b></div>
+                </div>
             </div>
+
             <div id="bottom-panel">
                 <div id="info-panel">
+                    <div class="panel-header">📜 Información</div>
                     <div id="selection-info">Nada seleccionado</div>
                     <div id="status-msg"></div>
                 </div>
                 <div id="action-panel">
                     <div id="category-tabs">
-                        <button class="tab active" onclick="switchTab('build')">🏗️ Construir</button>
-                        <button class="tab" onclick="switchTab('train')">⚔️ Entrenar</button>
-                        <button class="tab" onclick="switchTab('upgrade')">⬆️ Mejoras</button>
+                        <button class="tab active" onclick="switchTab('build', event)">🏗️ Construir</button>
+                        <button class="tab" onclick="switchTab('train', event)">⚔️ Entrenar</button>
+                        <button class="tab" onclick="switchTab('upgrade', event)">⬆️ Mejoras</button>
                     </div>
                     <div id="build-menu" class="menu-content active">
-                        <button onclick="startPlacement('house')">🏠 Casa<br><small>50🪵</small></button>
-                        <button onclick="startPlacement('farm')">🌾 Granja<br><small>60🪵</small></button>
-                        <button onclick="startPlacement('barracks')">⚔️ Cuartel<br><small>150🪵</small></button>
-                        <button onclick="startPlacement('tower')">🗼 Torre<br><small>100🪨</small></button>
-                        <button onclick="startPlacement('wall')">🧱 Muralla<br><small>20🪨</small></button>
-                        <button onclick="startPlacement('market')">🏪 Mercado<br><small>120🪵 50🪙</small></button>
-                        <button onclick="startPlacement('smith')">🔨 Herrería<br><small>100🪵 80⛓️</small></button>
+                        <button onclick="startPlacement('house')"><span>🏠 Casa</span><small>50🪵 +5 pop</small></button>
+                        <button onclick="startPlacement('farm')"><span>🌾 Granja</span><small>60🪵</small></button>
+                        <button onclick="startPlacement('barracks')"><span>⚔️ Cuartel</span><small>150🪵</small></button>
+                        <button onclick="startPlacement('tower')"><span>🗼 Torre</span><small>100🪨</small></button>
+                        <button onclick="startPlacement('wall')"><span>🧱 Muralla</span><small>20🪨</small></button>
+                        <button onclick="startPlacement('market')"><span>🏪 Mercado</span><small>120🪵 50🪙</small></button>
+                        <button onclick="startPlacement('smith')"><span>🔨 Herrería</span><small>100🪵 80⛓️</small></button>
                     </div>
                     <div id="train-menu" class="menu-content">
-                        <button onclick="train('villager')">👷 Aldeano<br><small>50🍖</small></button>
-                        <button onclick="train('soldier')">🗡️ Espadachín<br><small>60🍖 20🪙</small></button>
-                        <button onclick="train('archer')">🏹 Arquero<br><small>40🪵 30🪙</small></button>
-                        <button onclick="train('knight')">🐎 Caballero<br><small>80🍖 40🪙 20⛓️</small></button>
+                        <button onclick="train('villager')"><span>👷 Aldeano</span><small>50🍖</small></button>
+                        <button onclick="train('soldier')"><span>🗡️ Espadachín</span><small>60🍖 20🪙</small></button>
+                        <button onclick="train('archer')"><span>🏹 Arquero</span><small>40🪵 30🪙</small></button>
+                        <button onclick="train('knight')"><span>🐎 Caballero</span><small>80🍖 40🪙 20⛓️</small></button>
                     </div>
                     <div id="upgrade-menu" class="menu-content">
-                        <button onclick="upgradeAge()">🏰 Avanzar Edad<br><small id="age-cost">200🍖 100🪙</small></button>
-                        <button onclick="upgradeTech('attack')">⚔️ +2 Ataque<br><small>100🪙 50⛓️</small></button>
-                        <button onclick="upgradeTech('defense')">🛡️ +2 Defensa<br><small>100🪨 50⛓️</small></button>
+                        <button onclick="upgradeAge()"><span>🏰 Avanzar Edad</span><small id="age-cost">200🍖 100🪙</small></button>
+                        <button onclick="upgradeTech('attack')"><span>⚔️ +2 Ataque</span><small>100🪙 50⛓️</small></button>
+                        <button onclick="upgradeTech('defense')"><span>🛡️ +2 Defensa</span><small>100🪨 50⛓️</small></button>
                     </div>
                 </div>
             </div>
