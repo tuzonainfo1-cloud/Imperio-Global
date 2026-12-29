@@ -3,25 +3,33 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Pixel Empires - RTS 2D</title>
+    <title>Imperio Global - RTS 2D Pixel Art</title>
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
     <div id="game-container">
         <canvas id="game-canvas"></canvas>
         <div id="ui">
-            <div id="resources">
-                <span>🪵 Madera: <b id="wood">200</b></span>
-                <span>🍖 Comida: <b id="food">200</b></span>
-                <span>🪙 Oro: <b id="gold">100</b></span>
-                <span>🪨 Piedra: <b id="stone">100</b></span>
+            <div id="top-bar">
+                <div id="resources">
+                    <span>🪵 <b id="wood">200</b></span>
+                    <span>🍖 <b id="food">200</b></span>
+                    <span>🪙 <b id="gold">100</b></span>
+                    <span>🪨 <b id="stone">100</b></span>
+                </div>
+                <div id="game-title">⚔️ IMPERIO GLOBAL</div>
             </div>
-            <div id="build-menu">
-                <button onclick="build('house')">🏠 Casa (50🪵)</button>
-                <button onclick="build('farm')">🌾 Granja (60🪵)</button>
-                <button onclick="build('barracks')">⚔️ Cuartel (150🪵)</button>
-                <button onclick="train('villager')">👷 Aldeano (50🍖)</button>
-                <button onclick="train('soldier')">🗡️ Soldado (60🍖, 20🪙)</button>
+            <div id="bottom-panel">
+                <div id="info-panel">
+                    <div id="selection-info">Nada seleccionado</div>
+                </div>
+                <div id="build-menu">
+                    <button onclick="build('house')">🏠 Casa<br><small>50🪵</small></button>
+                    <button onclick="build('farm')">🌾 Granja<br><small>60🪵</small></button>
+                    <button onclick="build('barracks')">⚔️ Cuartel<br><small>150🪵</small></button>
+                    <button onclick="train('villager')">👷 Aldeano<br><small>50🍖</small></button>
+                    <button onclick="train('soldier')">🗡️ Soldado<br><small>60🍖 20🪙</small></button>
+                </div>
             </div>
         </div>
     </div>
