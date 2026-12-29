@@ -1,514 +1,778 @@
 // ============================================================
-// IMPERIO GLOBAL - Fase 6
-// Renderizado por chunks en caché + detalles mejorados
+// IMPERIO GLOBAL 3D - Fase 7 (Three.js)
+// Mapa con relieve, agua animada, edificios detallados,
+// aldeanos/soldados 3D, recolección, combate, IA pacífica
 // ============================================================
 
+import * as THREE from 'three';
+
 const canvas = document.getElementById('game-canvas');
-const ctx = canvas.getContext('2d', { alpha: false });
-let W, H;
-function resize() {
-    W = canvas.width = window.innerWidth;
-    H = canvas.height = window.innerHeight;
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#8fc7e8');
+scene.fog = new THREE.Fog('#8fc7e8', 55, 120);
+
+// ---------- CÁMARA ----------
+const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.5, 200);
+const camState = {
+    target: new THREE.Vector3(0, 0, 0),
+    distance: 28,
+    angle: Math.PI / 4, // 45º isométrico
+    pitch: 0.92,
+    zoom: 1,
+};
+function updateCamera() {
+    const d = camState.distance / camState.zoom;
+    const x = camState.target.x + Math.cos(camState.angle) * Math.cos(camState.pitch) * d;
+    const y = camState.target.y + Math.sin(camState.pitch) * d;
+    const z = camState.target.z + Math.sin(camState.angle) * Math.cos(camState.pitch) * d;
+    camera.position.set(x, y, z);
+    camera.lookAt(camState.target);
+    document.getElementById('zoom-indicator').innerText = `Zoom: ${camState.zoom.toFixed(1)}x`;
 }
-window.addEventListener('resize', resize);
-resize();
+updateCamera();
 
-const TILE_W = 64, TILE_H = 32, MAP_SIZE = 48;
-const CHUNK_SIZE = 12;
-const ISO_ORIGIN_X = () => W / 2;
-const ISO_ORIGIN_Y = () => 40;
+// ---------- LUCES ----------
+const hemi = new THREE.HemisphereLight('#cfe8ff', '#3a4a2a', 0.9);
+scene.add(hemi);
 
+const sun = new THREE.DirectionalLight('#fff2d0', 1.6);
+sun.position.set(22, 34, 16);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = -38;
+sun.shadow.camera.right = 38;
+sun.shadow.camera.top = 38;
+sun.shadow.camera.bottom = -38;
+sun.shadow.camera.near = 1;
+sun.shadow.camera.far = 90;
+sun.shadow.bias = -0.0005;
+scene.add(sun);
+
+// ---------- CONFIGURACIÓN DEL JUEGO ----------
+const MAP_SIZE = 48;
+const HALF = MAP_SIZE / 2;
 const game = {
-    resources: { wood: 500, food: 500, gold: 250, stone: 250, iron: 150 },
+    resources: { wood: 600, food: 600, gold: 300, stone: 300, iron: 200 },
     buildings: [],
     units: [],
-    particles: [],
     selected: [],
-    camera: { x: 0, y: 0 },
-    gameOver: false,
     placing: null,
-    mouseScreen: { x: 0, y: 0 },
-    dragStart: null, dragEnd: null, isDragging: false,
-    isPanning: false, panStart: null,
-    keys: {},
     age: 0,
     attackBonus: 0, defenseBonus: 0,
     playerPop: 0, maxPop: 15,
     aiTimer: 0,
-    chunkCache: new Map(),
+    gameOver: false,
+    hoverMarker: null,
+    moveMarker: null,
+    keys: {},
+    mouse: new THREE.Vector2(),
+    raycaster: new THREE.Raycaster(),
+    groundPlane: new THREE.Plane(new THREE.Vector3(0, 1, 0), 0),
+    pointerDown: null,
+    isSelecting: false,
 };
 
 const AGE_NAMES = ['Edad Oscura', 'Edad Feudal', 'Edad Imperial'];
 const AGE_COSTS = [{ food: 200, gold: 100 }, { food: 400, gold: 200, iron: 100 }];
+const COSTS = {
+    house: { wood: 50 }, farm: { wood: 60 }, lumber: { wood: 80 }, mine: { wood: 90, stone: 20 },
+    barracks: { wood: 150 }, tower: { stone: 100 }, wall: { stone: 20 },
+    market: { wood: 120, gold: 50 }, smith: { wood: 100, iron: 80 }
+};
 
-// ---------- MAPA ----------
+// ---------- RELIEVE Y MAPA ----------
 const map = [];
-for (let y = 0; y < MAP_SIZE; y++) {
-    map[y] = [];
+const heightMap = [];
+function getHeightAt(x, z) {
+    // Ruido suave para colinas + valle del río
+    const nx = (x - HALF) / HALF, nz = (z - HALF) / HALF;
+    let h = Math.sin(nx * 4.2) * Math.cos(nz * 3.6) * 0.55 + Math.sin((nx + nz) * 2.1) * 0.3;
+    // Río serpenteante a lo largo de z
+    const riverX = HALF + Math.sin(z * 0.16) * 4 + (z - HALF) * 0.15;
+    const distRiver = Math.abs(x - riverX);
+    if (distRiver < 2.2) h = -0.65;
+    else if (distRiver < 3.2) h *= 0.35;
+    // Suavizar alrededor de las bases
+    const baseDist = Math.hypot(x - HALF, z - HALF);
+    const enemyDist = Math.hypot(x - (MAP_SIZE - 5), z - (MAP_SIZE - 5));
+    if (baseDist < 6 || enemyDist < 6) h *= 0.15;
+    return h;
+}
+
+for (let z = 0; z < MAP_SIZE; z++) {
+    map[z] = [];
+    heightMap[z] = [];
+    const riverX = HALF + Math.sin(z * 0.16) * 4 + (z - HALF) * 0.15;
     for (let x = 0; x < MAP_SIZE; x++) {
-        map[y][x] = { terrain: 'grass', resource: null, variant: Math.floor(Math.random() * 6), decor: Math.random() < 0.12 ? Math.floor(Math.random() * 3) : -1 };
+        heightMap[z][x] = getHeightAt(x, z);
+        let terrain = 'grass';
+        if (Math.abs(x - riverX) < 2.2) terrain = 'water';
+        if ([8, 20, 32, 42].includes(z) && Math.abs(x - riverX) < 2.6) terrain = 'bridge';
+        // Caminos desde el centro
+        if ((Math.abs(x - HALF) <= 0.5 && Math.abs(z - HALF) < 6) || (Math.abs(z - HALF) <= 0.5 && Math.abs(x - HALF) < 6)) terrain = 'path';
+        if (terrain === 'grass' && Math.random() < 0.07) terrain = 'dirt';
+        map[z][x] = { terrain, resource: null, height: heightMap[z][x] };
     }
 }
 
-(function generateMap() {
-    for (let y = 0; y < MAP_SIZE; y++) {
-        const rx = Math.floor(MAP_SIZE * 0.35 + Math.sin(y * 0.15) * 4 + y * 0.15);
-        for (let w = -1; w <= 1; w++) {
-            const x = rx + w;
-            if (x >= 0 && x < MAP_SIZE) {
-                map[y][x].terrain = 'water';
-                map[y][x].resource = null;
-            }
-        }
-    }
-    [8, 20, 32, 42].forEach(y => {
-        for (let x = 0; x < MAP_SIZE; x++) if (map[y][x].terrain === 'water') { map[y][x].terrain = 'bridge'; map[y][x].resource = null; }
-    });
-    const c = Math.floor(MAP_SIZE / 2);
-    for (let i = -6; i <= 6; i++) {
-        if (map[c][c + i]?.terrain === 'grass') map[c][c + i].terrain = 'path';
-        if (map[c + i]?.[c]?.terrain === 'grass') map[c + i][c].terrain = 'path';
-    }
-    for (let i = 0; i < 30; i++) {
-        const x = Math.floor(Math.random() * MAP_SIZE), y = Math.floor(Math.random() * MAP_SIZE);
-        if (map[y][x].terrain === 'grass' && !map[y][x].resource) map[y][x].terrain = 'dirt';
-    }
-    const place = (type, amount, count) => {
+// Recursos
+(function placeResources() {
+    const place = (type, amount, count, minH = 0.1) => {
         let placed = 0, tries = 0;
-        while (placed < count && tries < 5000) {
+        while (placed < count && tries < 6000) {
             tries++;
-            const x = Math.floor(Math.random() * MAP_SIZE), y = Math.floor(Math.random() * MAP_SIZE);
-            if (map[y][x].terrain !== 'grass' || map[y][x].resource) continue;
-            if (Math.abs(x - c) < 4 && Math.abs(y - c) < 4) continue;
-            if (Math.abs(x - (MAP_SIZE - 5)) < 3 && Math.abs(y - (MAP_SIZE - 5)) < 3) continue;
-            map[y][x].resource = { type, amount };
+            const x = Math.floor(Math.random() * MAP_SIZE), z = Math.floor(Math.random() * MAP_SIZE);
+            const t = map[z][x];
+            if (t.terrain !== 'grass' && t.terrain !== 'dirt') continue;
+            if (Math.abs(x - HALF) < 4 && Math.abs(z - HALF) < 4) continue;
+            if (Math.abs(x - (MAP_SIZE - 5)) < 3 && Math.abs(z - (MAP_SIZE - 5)) < 3) continue;
+            if (t.resource) continue;
+            t.resource = { type, amount };
             placed++;
         }
     };
-    place('wood', 150, 200);
+    place('wood', 150, 190);
     place('gold', 300, 22);
     place('stone', 250, 22);
     place('iron', 220, 18);
     place('berry', 100, 30);
 })();
 
-function isoToScreen(x, y) {
-    return {
-        x: (x - y) * (TILE_W / 2) + ISO_ORIGIN_X() + game.camera.x,
-        y: (x + y) * (TILE_H / 2) + ISO_ORIGIN_Y() + game.camera.y
-    };
-}
-function screenToIso(sx, sy) {
-    const ox = ISO_ORIGIN_X() + game.camera.x;
-    const oy = ISO_ORIGIN_Y() + game.camera.y;
-    const x = ((sx - ox) / (TILE_W / 2) + (sy - oy) / (TILE_H / 2)) / 2;
-    const y = ((sy - oy) / (TILE_H / 2) - (sx - ox) / (TILE_W / 2)) / 2;
-    return { x: Math.floor(x), y: Math.floor(y) };
-}
+// ---------- TERRENO 3D ----------
+const terrainGroup = new THREE.Group();
+scene.add(terrainGroup);
 
-// ---------- CACHÉ DE CHUNKS DE TERRENO ----------
-function buildChunkCache() {
-    const chunksX = Math.ceil(MAP_SIZE / CHUNK_SIZE);
-    const chunksY = Math.ceil(MAP_SIZE / CHUNK_SIZE);
-    // Cada chunk cubre un área isométrica; usamos un canvas de tamaño fijo con offset local
-    const cw = CHUNK_SIZE * TILE_W * 2;
-    const ch = CHUNK_SIZE * TILE_H * 2 + 64;
-    for (let cy = 0; cy < chunksY; cy++) {
-        for (let cx = 0; cx < chunksX; cx++) {
-            const off = document.createElement('canvas');
-            off.width = cw; off.height = ch;
-            const octx = off.getContext('2d');
-            // Origen local del chunk
-            const startX = cx * CHUNK_SIZE, startY = cy * CHUNK_SIZE;
-            for (let y = startY; y < Math.min(startY + CHUNK_SIZE, MAP_SIZE); y++) {
-                for (let x = startX; x < Math.min(startX + CHUNK_SIZE, MAP_SIZE); x++) {
-                    const tile = map[y][x];
-                    const lx = (x - startX) - (y - startY);
-                    const ly = (x - startX) + (y - startY);
-                    const px = cw / 2 + lx * (TILE_W / 2);
-                    const py = 20 + ly * (TILE_H / 2);
-                    octx.beginPath();
-                    octx.moveTo(px, py);
-                    octx.lineTo(px + TILE_W / 2, py + TILE_H / 2);
-                    octx.lineTo(px, py + TILE_H);
-                    octx.lineTo(px - TILE_W / 2, py + TILE_H / 2);
-                    octx.closePath();
-                    if (tile.terrain === 'water') octx.fillStyle = ((x + y) % 2 === 0) ? '#1a4a7a' : '#1d5185';
-                    else if (tile.terrain === 'bridge') octx.fillStyle = ((x + y) % 2 === 0) ? '#8b6b3d' : '#7a5a30';
-                    else if (tile.terrain === 'path') octx.fillStyle = ((x + y) % 2 === 0) ? '#6a5a3a' : '#5f5032';
-                    else if (tile.terrain === 'dirt') octx.fillStyle = ((x + y) % 2 === 0) ? '#5a4a2e' : '#524228';
-                    else {
-                        const shades = ['#3d6b35','#365e2e','#2f5228','#42733a','#396534','#345c2c'];
-                        octx.fillStyle = shades[tile.variant % 6];
-                    }
-                    octx.fill();
-                    octx.strokeStyle = 'rgba(0,0,0,0.08)';
-                    octx.stroke();
+const grassMat = new THREE.MeshStandardMaterial({ color: '#4e8a3e', roughness: 0.95 });
+const dirtMat = new THREE.MeshStandardMaterial({ color: '#7a6440', roughness: 1 });
+const pathMat = new THREE.MeshStandardMaterial({ color: '#8a744e', roughness: 1 });
+const waterMat = new THREE.MeshStandardMaterial({ color: '#2a76b8', roughness: 0.18, metalness: 0.25, transparent: true, opacity: 0.88 });
+const bridgeMat = new THREE.MeshStandardMaterial({ color: '#7a5530', roughness: 0.85 });
+const riverbankMat = new THREE.MeshStandardMaterial({ color: '#6a8a4a', roughness: 1 });
 
-                    // Detalles decorativos estáticos
-                    if (tile.terrain === 'grass' && tile.decor === 0) {
-                        octx.fillStyle = '#e8d060'; octx.fillRect(px - 2, py + TILE_H/2 - 4, 2, 2);
-                        octx.fillStyle = '#e07090'; octx.fillRect(px + 4, py + TILE_H/2, 2, 2);
-                    } else if (tile.terrain === 'grass' && tile.decor === 1) {
-                        octx.fillStyle = '#4a7a3a'; octx.fillRect(px - 6, py + TILE_H/2, 2, 4);
-                        octx.fillRect(px + 2, py + TILE_H/2 + 2, 2, 4);
-                    } else if (tile.terrain === 'grass' && tile.decor === 2) {
-                        octx.fillStyle = '#777'; octx.fillRect(px - 4, py + TILE_H/2 - 2, 6, 4);
-                        octx.fillStyle = '#999'; octx.fillRect(px - 2, py + TILE_H/2 - 4, 3, 2);
-                    }
-                    if (tile.terrain === 'bridge') {
-                        octx.fillStyle = '#5a3a1a';
-                        octx.fillRect(px - 14, py + TILE_H/2 - 2, 28, 2);
-                    }
-                    // Recursos estáticos
-                    const res = tile.resource;
-                    if (res && res.amount > 0) {
-                        const sy = py + TILE_H / 2;
-                        if (res.type === 'wood') drawTreeCached(octx, px, sy, tile.variant);
-                        else if (res.type === 'gold') drawGoldCached(octx, px, sy);
-                        else if (res.type === 'stone') drawStoneCached(octx, px, sy);
-                        else if (res.type === 'iron') drawIronCached(octx, px, sy);
-                        else if (res.type === 'berry') drawBerryCached(octx, px, sy);
-                    }
-                }
-            }
-            game.chunkCache.set(`${cx},${cy}`, { canvas: off, startX, startY, cw, ch });
-        }
-    }
-}
+const tileGeo = new THREE.BoxGeometry(1, 0.22, 1);
+const waterGeo = new THREE.PlaneGeometry(1, 1);
+const waterMeshes = [];
 
-function drawTreeCached(c, sx, sy, variant) {
-    c.fillStyle = '#4a2f16'; c.fillRect(sx - 2, sy - 14, 4, 14);
-    const c1 = ['#1e5a1e','#245f1a','#1a4a2a','#2a6a1e'][variant % 4];
-    const c2 = ['#2f7d2f','#357a28','#2a6a3a','#3d8a2d'][variant % 4];
-    c.fillStyle = c1; c.fillRect(sx - 11, sy - 38, 22, 22);
-    c.fillStyle = c2; c.fillRect(sx - 8, sy - 44, 16, 14);
-    c.fillStyle = ['#3f9a3f','#459a38','#3a7a4a','#4da03d'][variant % 4]; c.fillRect(sx - 4, sy - 48, 8, 8);
-}
-function drawGoldCached(c, sx, sy) {
-    c.fillStyle = '#6a5a2a'; c.fillRect(sx - 13, sy - 10, 26, 12);
-    c.fillStyle = '#ffd700'; c.fillRect(sx - 8, sy - 17, 4, 4); c.fillRect(sx + 2, sy - 15, 4, 4); c.fillRect(sx - 2, sy - 21, 4, 4);
-}
-function drawStoneCached(c, sx, sy) {
-    c.fillStyle = '#555'; c.fillRect(sx - 13, sy - 10, 26, 12);
-    c.fillStyle = '#888'; c.fillRect(sx - 9, sy - 17, 7, 7); c.fillStyle = '#aaa'; c.fillRect(sx - 7, sy - 15, 3, 3);
-}
-function drawIronCached(c, sx, sy) {
-    c.fillStyle = '#35354a'; c.fillRect(sx - 13, sy - 10, 26, 12);
-    c.fillStyle = '#7a8a9a'; c.fillRect(sx - 9, sy - 17, 6, 6);
-}
-function drawBerryCached(c, sx, sy) {
-    c.fillStyle = '#234a23'; c.fillRect(sx - 9, sy - 13, 18, 13);
-    c.fillStyle = '#2e6a2e'; c.fillRect(sx - 6, sy - 17, 12, 6);
-    c.fillStyle = '#d02040'; c.fillRect(sx - 6, sy - 14, 3, 3); c.fillRect(sx + 2, sy - 12, 3, 3);
-}
-
-// ---------- PARTÍCULAS ----------
-function spawnParticle(x, y, type) {
-    if (game.particles.length > 200) return;
-    game.particles.push({ x, y, type, life: 1, vx: (Math.random() - 0.5) * 0.3, vy: -0.4 - Math.random() * 0.3, size: type === 'smoke' ? 3 + Math.random() * 2 : 1.5 });
-}
-function updateParticles(dt) {
-    for (let i = game.particles.length - 1; i >= 0; i--) {
-        const p = game.particles[i];
-        p.x += p.vx * (dt / 16); p.y += p.vy * (dt / 16); p.life -= 0.025 * (dt / 16);
-        if (p.life <= 0) game.particles.splice(i, 1);
-    }
-}
-function drawParticles() {
-    for (const p of game.particles) {
-        ctx.globalAlpha = Math.max(0, p.life * 0.6);
-        ctx.fillStyle = p.type === 'smoke' ? '#bbb' : p.type === 'dust' ? '#c9b48a' : '#ffd700';
-        ctx.fillRect(p.x, p.y, p.size, p.size);
-    }
-    ctx.globalAlpha = 1;
-}
-
-// ---------- EDIFICIOS DETALLADOS ----------
-function drawBuilding(b, sx, sy) {
-    const isEnemy = b.owner === 'enemy';
-    const team = isEnemy ? '#b02020' : '#d4af37';
-    const base = isEnemy ? '#5a3a3a' : '#7a5a3a';
-    const roof = isEnemy ? '#601010' : '#8b2a1a';
-    const roofDark = isEnemy ? '#400808' : '#5a1a10';
-    const progress = b.progress !== undefined ? b.progress : 1;
-
-    ctx.fillStyle = 'rgba(0,0,0,0.28)';
-    ctx.beginPath(); ctx.ellipse(sx, sy + 2, 30, 12, 0, 0, Math.PI * 2); ctx.fill();
-
-    if (progress < 1) {
-        ctx.strokeStyle = '#a8793e'; ctx.lineWidth = 2;
-        const w = 28, h = 42;
-        ctx.strokeRect(sx - w, sy - h, w * 2, h);
-        for (let i = -w; i < w; i += 14) {
-            ctx.beginPath(); ctx.moveTo(sx + i, sy - h); ctx.lineTo(sx + i + 14, sy); ctx.stroke();
-            ctx.beginPath(); ctx.moveTo(sx + i + 14, sy - h); ctx.lineTo(sx + i, sy); ctx.stroke();
-        }
-        const bw = 44;
-        ctx.fillStyle = '#222'; ctx.fillRect(sx - bw/2, sy - h - 12, bw, 5);
-        ctx.fillStyle = '#f0c040'; ctx.fillRect(sx - bw/2, sy - h - 12, bw * progress, 5);
-        ctx.strokeStyle = '#000'; ctx.lineWidth = 1; ctx.strokeRect(sx - bw/2, sy - h - 12, bw, 5);
-        return;
-    }
-
-    if (b.type === 'house') {
-        ctx.fillStyle = '#6a6a6a'; ctx.fillRect(sx - 19, sy - 6, 38, 6);
-        ctx.fillStyle = base; ctx.fillRect(sx - 18, sy - 26, 36, 20);
-        // Vigas
-        ctx.fillStyle = '#3a2410'; ctx.fillRect(sx - 18, sy - 18, 36, 2); ctx.fillRect(sx - 6, sy - 26, 2, 20); ctx.fillRect(sx + 4, sy - 26, 2, 20);
-        ctx.fillStyle = roof;
-        ctx.beginPath(); ctx.moveTo(sx - 24, sy - 26); ctx.lineTo(sx, sy - 42); ctx.lineTo(sx + 24, sy - 26); ctx.closePath(); ctx.fill();
-        ctx.fillStyle = roofDark;
-        ctx.beginPath(); ctx.moveTo(sx, sy - 42); ctx.lineTo(sx + 24, sy - 26); ctx.lineTo(sx + 18, sy - 22); ctx.lineTo(sx, sy - 36); ctx.closePath(); ctx.fill();
-        ctx.fillStyle = '#555'; ctx.fillRect(sx + 8, sy - 44, 6, 14);
-        if (Math.random() < 0.08) spawnParticle(sx + 11, sy - 46, 'smoke');
-        ctx.fillStyle = '#3a2410'; ctx.fillRect(sx - 4, sy - 16, 8, 12);
-        ctx.fillStyle = '#ffe066'; ctx.fillRect(sx - 14, sy - 20, 5, 5); ctx.fillRect(sx + 9, sy - 20, 5, 5);
-        ctx.fillStyle = '#c9a86a'; ctx.fillRect(sx - 5, sy - 17, 10, 2);
-        ctx.fillStyle = '#333'; ctx.fillRect(sx + 20, sy - 50, 2, 14);
-        ctx.fillStyle = team;
-        const wave = Math.sin(performance.now() / 300) * 2;
-        ctx.beginPath(); ctx.moveTo(sx + 22, sy - 50); ctx.lineTo(sx + 32 + wave, sy - 48); ctx.lineTo(sx + 22, sy - 44); ctx.closePath(); ctx.fill();
-    } else if (b.type === 'farm') {
-        ctx.fillStyle = '#6a5a2a'; ctx.fillRect(sx - 22, sy - 9, 44, 18);
-        for (let i = -18; i <= 18; i += 7) {
-            ctx.fillStyle = isEnemy ? '#aa8020' : '#d4b020'; ctx.fillRect(sx + i, sy - 13, 3, 13);
-            ctx.fillStyle = '#e8c840'; ctx.fillRect(sx + i, sy - 15, 2, 3);
-        }
-        ctx.strokeStyle = '#7a5528'; ctx.lineWidth = 1; ctx.strokeRect(sx - 23, sy - 10, 46, 19);
-    } else if (b.type === 'barracks') {
-        ctx.fillStyle = '#555'; ctx.fillRect(sx - 25, sy - 8, 50, 8);
-        ctx.fillStyle = base; ctx.fillRect(sx - 24, sy - 34, 48, 26);
-        ctx.fillStyle = '#333'; ctx.fillRect(sx - 27, sy - 40, 54, 8);
-        ctx.fillStyle = roof; ctx.fillRect(sx - 24, sy - 36, 48, 4);
-        ctx.fillStyle = '#2a1a0a'; ctx.fillRect(sx - 7, sy - 22, 14, 20);
-        ctx.fillStyle = team; ctx.fillRect(sx - 20, sy - 30, 5, 16); ctx.fillRect(sx + 15, sy - 30, 5, 16);
-        ctx.fillStyle = '#ccc'; ctx.fillRect(sx - 16, sy - 48, 2, 16); ctx.fillRect(sx + 14, sy - 48, 2, 16);
-    } else if (b.type === 'tower') {
-        ctx.fillStyle = '#555'; ctx.fillRect(sx - 14, sy - 6, 28, 6);
-        ctx.fillStyle = isEnemy ? '#6a4a4a' : '#777'; ctx.fillRect(sx - 12, sy - 44, 24, 38);
-        ctx.fillStyle = '#4a4a4a';
-        for (let i = -12; i < 12; i += 8) ctx.fillRect(sx + i, sy - 50, 5, 6);
-        ctx.fillStyle = '#222'; ctx.fillRect(sx - 3, sy - 34, 6, 10);
-        ctx.fillStyle = team; ctx.fillRect(sx - 3, sy - 36, 6, 3);
-        ctx.fillStyle = '#ddd'; ctx.fillRect(sx - 1, sy - 62, 2, 12);
-        ctx.fillStyle = team; ctx.fillRect(sx + 1, sy - 62, 9, 5);
-    } else if (b.type === 'wall') {
-        ctx.fillStyle = '#666'; ctx.fillRect(sx - 16, sy - 18, 32, 18);
-        ctx.fillStyle = '#4a4a4a'; ctx.fillRect(sx - 16, sy - 22, 8, 4); ctx.fillRect(sx, sy - 22, 8, 4);
-    } else if (b.type === 'market') {
-        ctx.fillStyle = '#6a5030'; ctx.fillRect(sx - 26, sy - 6, 52, 6);
-        ctx.fillStyle = base; ctx.fillRect(sx - 24, sy - 28, 48, 22);
-        for (let i = -28; i < 28; i += 8) {
-            ctx.fillStyle = (i / 8) % 2 === 0 ? '#c03030' : '#f0d080';
-            ctx.fillRect(sx + i, sy - 38, 8, 12);
-        }
-        ctx.fillStyle = '#8b6b3d'; ctx.fillRect(sx - 18, sy - 16, 8, 8); ctx.fillRect(sx - 8, sy - 14, 8, 6);
-        ctx.fillStyle = '#ffd700'; ctx.fillRect(sx + 8, sy - 16, 4, 4); ctx.fillRect(sx + 14, sy - 14, 4, 4);
-    } else if (b.type === 'smith') {
-        ctx.fillStyle = '#4a4a4a'; ctx.fillRect(sx - 22, sy - 6, 44, 6);
-        ctx.fillStyle = '#3a3a3a'; ctx.fillRect(sx - 20, sy - 30, 40, 24);
-        ctx.fillStyle = '#888'; ctx.fillRect(sx - 24, sy - 36, 48, 7);
-        ctx.fillStyle = '#1a0a00'; ctx.fillRect(sx - 7, sy - 22, 14, 12);
-        ctx.fillStyle = '#ff6600'; ctx.fillRect(sx - 5, sy - 19, 10, 6);
-        ctx.fillStyle = '#ffcc00'; ctx.fillRect(sx - 3, sy - 17, 6, 3);
-        if (Math.random() < 0.1) spawnParticle(sx, sy - 36, 'smoke');
-    } else if (b.type === 'towncenter') {
-        ctx.fillStyle = '#666'; ctx.fillRect(sx - 36, sy - 8, 72, 8);
-        ctx.fillStyle = base; ctx.fillRect(sx - 34, sy - 46, 68, 38);
-        ctx.fillStyle = roof;
-        ctx.beginPath(); ctx.moveTo(sx - 42, sy - 46); ctx.lineTo(sx, sy - 68); ctx.lineTo(sx + 42, sy - 46); ctx.closePath(); ctx.fill();
-        ctx.fillStyle = roofDark;
-        ctx.beginPath(); ctx.moveTo(sx, sy - 68); ctx.lineTo(sx + 42, sy - 46); ctx.lineTo(sx + 34, sy - 40); ctx.lineTo(sx, sy - 60); ctx.closePath(); ctx.fill();
-        ctx.fillStyle = '#2a1a0a'; ctx.fillRect(sx - 8, sy - 24, 16, 16);
-        ctx.fillStyle = '#ffe066'; ctx.fillRect(sx - 22, sy - 32, 7, 8); ctx.fillRect(sx + 15, sy - 32, 7, 8); ctx.fillRect(sx - 4, sy - 42, 8, 8);
-        ctx.fillStyle = '#333'; ctx.fillRect(sx - 2, sy - 82, 4, 22);
-        ctx.fillStyle = team;
-        const wave = Math.sin(performance.now() / 250) * 3;
-        ctx.beginPath(); ctx.moveTo(sx + 2, sy - 82); ctx.lineTo(sx + 20 + wave, sy - 78); ctx.lineTo(sx + 2, sy - 72); ctx.closePath(); ctx.fill();
-        ctx.fillStyle = '#ff9900'; ctx.fillRect(sx - 26, sy - 20, 4, 6);
-    }
-
-    if (b.hp < b.maxHp) {
-        const bw = 52;
-        ctx.fillStyle = '#000'; ctx.fillRect(sx - bw/2, sy - 70, bw, 5);
-        ctx.fillStyle = isEnemy ? '#f00' : '#0f0';
-        ctx.fillRect(sx - bw/2, sy - 70, bw * Math.max(0, b.hp / b.maxHp), 5);
-    }
-}
-
-// ---------- UNIDADES DETALLADAS ----------
-function drawUnit(u, sx, sy) {
-    const now = performance.now();
-    const moving = Math.hypot(u.tx - u.x, u.ty - u.y) > 0.15 && ['toResource','returning','moving','toBuild'].includes(u.state);
-    const bob = moving ? Math.sin(now / 110 + u.id) * 1.8 : Math.sin(now / 400 + u.id) * 0.6;
-    const isEnemy = u.owner === 'enemy';
-
-    ctx.fillStyle = 'rgba(0,0,0,0.35)';
-    ctx.beginPath(); ctx.ellipse(sx, sy, 9, 4.5, 0, 0, Math.PI * 2); ctx.fill();
-
-    if (moving && Math.random() < 0.05) spawnParticle(sx + (Math.random() - 0.5) * 6, sy, 'dust');
-
-    if (u.type === 'villager') {
-        ctx.fillStyle = '#3a2a1a'; ctx.fillRect(sx - 4, sy - 7 + bob * 0.5, 3, 7); ctx.fillRect(sx + 1, sy - 7 + bob * 0.5, 3, 7);
-        ctx.fillStyle = isEnemy ? '#7a3a3a' : '#4a6a3a'; ctx.fillRect(sx - 5, sy - 15 + bob, 10, 9);
-        ctx.fillStyle = '#2a1a0a'; ctx.fillRect(sx - 5, sy - 9 + bob, 10, 2);
-        ctx.fillStyle = isEnemy ? '#d0a0a0' : '#f0d0a0'; ctx.fillRect(sx - 3, sy - 20 + bob, 6, 5);
-        ctx.fillStyle = isEnemy ? '#5a2020' : '#3a5a2a'; ctx.fillRect(sx - 4, sy - 22 + bob, 8, 3);
-        if (u.carry > 0) {
-            ctx.fillStyle = u.carryType === 'wood' ? '#8b5a2b' : u.carryType === 'gold' ? '#ffd700' : u.carryType === 'berry' ? '#d02040' : u.carryType === 'stone' ? '#999' : '#8a9aaa';
-            ctx.fillRect(sx - 8, sy - 15 + bob, 4, 7);
+for (let z = 0; z < MAP_SIZE; z++) {
+    for (let x = 0; x < MAP_SIZE; x++) {
+        const tile = map[z][x];
+        if (tile.terrain === 'water') {
+            const wm = new THREE.Mesh(waterGeo, waterMat.clone());
+            wm.rotation.x = -Math.PI / 2;
+            wm.position.set(x, -0.58, z);
+            wm.receiveShadow = false;
+            wm.userData.baseY = -0.58;
+            wm.userData.phase = Math.random() * Math.PI * 2;
+            terrainGroup.add(wm);
+            waterMeshes.push(wm);
+            // Lecho del río
+            const bed = new THREE.Mesh(tileGeo, riverbankMat);
+            bed.position.set(x, -0.85, z);
+            bed.scale.set(1, 0.6, 1);
+            terrainGroup.add(bed);
+        } else if (tile.terrain === 'bridge') {
+            const b = new THREE.Mesh(tileGeo, bridgeMat);
+            b.position.set(x, tile.height + 0.02, z);
+            b.scale.set(1.05, 0.7, 1.05);
+            b.castShadow = true; b.receiveShadow = true;
+            terrainGroup.add(b);
         } else {
-            ctx.fillStyle = '#8b5a2b'; ctx.fillRect(sx + 5, sy - 18 + bob, 2, 10);
-            ctx.fillStyle = '#ccc'; ctx.fillRect(sx + 4, sy - 20 + bob, 5, 3);
+            let mat = grassMat;
+            if (tile.terrain === 'dirt') mat = dirtMat;
+            else if (tile.terrain === 'path') mat = pathMat;
+            const mesh = new THREE.Mesh(tileGeo, mat);
+            mesh.position.set(x, tile.height - 0.08, z);
+            mesh.receiveShadow = true;
+            mesh.castShadow = false;
+            terrainGroup.add(mesh);
         }
-    } else if (u.type === 'soldier') {
-        ctx.fillStyle = '#333'; ctx.fillRect(sx - 4, sy - 7 + bob * 0.5, 3, 7); ctx.fillRect(sx + 1, sy - 7 + bob * 0.5, 3, 7);
-        ctx.fillStyle = isEnemy ? '#774444' : '#808080'; ctx.fillRect(sx - 6, sy - 18 + bob, 12, 11);
-        ctx.fillStyle = isEnemy ? '#a00' : '#900'; ctx.fillRect(sx - 6, sy - 10 + bob, 12, 3);
-        ctx.fillStyle = '#ccc'; ctx.fillRect(sx - 4, sy - 23 + bob, 8, 5);
-        ctx.fillStyle = isEnemy ? '#f00' : '#e0b000'; ctx.fillRect(sx - 2, sy - 26 + bob, 4, 3);
-        ctx.fillStyle = isEnemy ? '#601010' : '#1a4a7a'; ctx.fillRect(sx - 10, sy - 16 + bob, 5, 9);
-        ctx.fillStyle = '#ddd'; ctx.fillRect(sx + 7, sy - 22 + bob, 2, 14);
-    } else if (u.type === 'archer') {
-        ctx.fillStyle = '#3a2a1a'; ctx.fillRect(sx - 4, sy - 7 + bob * 0.5, 3, 7); ctx.fillRect(sx + 1, sy - 7 + bob * 0.5, 3, 7);
-        ctx.fillStyle = isEnemy ? '#885555' : '#5a6a3a'; ctx.fillRect(sx - 5, sy - 17 + bob, 10, 10);
-        ctx.fillStyle = isEnemy ? '#5a2020' : '#2a4a1a'; ctx.fillRect(sx - 4, sy - 21 + bob, 8, 4);
-        ctx.fillStyle = '#f0d0a0'; ctx.fillRect(sx - 3, sy - 20 + bob, 6, 4);
-        ctx.strokeStyle = '#8b5a2b'; ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.arc(sx + 8, sy - 14 + bob, 6, -Math.PI/2, Math.PI/2); ctx.stroke(); ctx.lineWidth = 1;
-    } else if (u.type === 'knight') {
-        const legPhase = Math.sin(now / 90 + u.id) * 2;
-        ctx.fillStyle = isEnemy ? '#4a2a2a' : '#3a2a1a';
-        ctx.fillRect(sx - 10, sy - 12 + bob * 0.4, 20, 8);
-        ctx.fillRect(sx - 11, sy - 8 + bob * 0.4, 3, 7 + legPhase * 0.5);
-        ctx.fillRect(sx - 4, sy - 8 + bob * 0.4, 3, 7 - legPhase * 0.5);
-        ctx.fillRect(sx + 4, sy - 8 + bob * 0.4, 3, 7 + legPhase * 0.5);
-        ctx.fillRect(sx + 9, sy - 8 + bob * 0.4, 3, 7 - legPhase * 0.5);
-        ctx.fillRect(sx + 8, sy - 18 + bob * 0.4, 5, 8);
-        ctx.fillRect(sx + 10, sy - 21 + bob * 0.4, 6, 4);
-        ctx.fillStyle = isEnemy ? '#775555' : '#777'; ctx.fillRect(sx - 4, sy - 24 + bob * 0.6, 10, 10);
-        ctx.fillStyle = isEnemy ? '#f00' : '#d4af37'; ctx.fillRect(sx - 4, sy - 16 + bob * 0.6, 10, 3);
-        ctx.fillStyle = '#ccc'; ctx.fillRect(sx - 2, sy - 28 + bob * 0.6, 7, 5);
-        ctx.fillStyle = '#ddd'; ctx.fillRect(sx + 9, sy - 38 + bob * 0.6, 2, 26);
+    }
+}
+
+// ---------- VEGETACIÓN Y DECORACIÓN (InstancedMesh) ----------
+const trunkGeo = new THREE.CylinderGeometry(0.09, 0.14, 0.55, 6);
+const trunkMat = new THREE.MeshStandardMaterial({ color: '#5a3a1c', roughness: 0.95 });
+const foliageGeo = new THREE.ConeGeometry(0.48, 1.15, 7);
+const foliageMat = new THREE.MeshStandardMaterial({ color: '#2c6b28', roughness: 0.9 });
+const rockGeo = new THREE.DodecahedronGeometry(0.22, 0);
+const rockMat = new THREE.MeshStandardMaterial({ color: '#7a7a7a', roughness: 0.95 });
+const goldMat = new THREE.MeshStandardMaterial({ color: '#f2c230', roughness: 0.35, metalness: 0.65, emissive: '#3a2a00' });
+const ironMat = new THREE.MeshStandardMaterial({ color: '#8a9aaa', roughness: 0.4, metalness: 0.7 });
+const berryGeo = new THREE.SphereGeometry(0.16, 8, 8);
+const berryMat = new THREE.MeshStandardMaterial({ color: '#c02040', roughness: 0.7 });
+
+const treePositions = [];
+const rockPositions = [];
+const goldPositions = [];
+const ironPositions = [];
+const stonePositions = [];
+const berryPositions = [];
+
+for (let z = 0; z < MAP_SIZE; z++) {
+    for (let x = 0; x < MAP_SIZE; x++) {
+        const r = map[z][x].resource;
+        if (!r) continue;
+        const h = map[z][x].height;
+        if (r.type === 'wood') treePositions.push({ x, z, h, s: 0.8 + Math.random() * 0.7 });
+        else if (r.type === 'stone') stonePositions.push({ x, z, h });
+        else if (r.type === 'gold') goldPositions.push({ x, z, h });
+        else if (r.type === 'iron') ironPositions.push({ x, z, h });
+        else if (r.type === 'berry') berryPositions.push({ x, z, h });
+    }
+}
+
+function makeInstanced(geo, mat, list, yOffset, scaleFn) {
+    const inst = new THREE.InstancedMesh(geo, mat, Math.max(1, list.length));
+    const dummy = new THREE.Object3D();
+    list.forEach((p, i) => {
+        dummy.position.set(p.x, p.h + yOffset, p.z);
+        const s = scaleFn ? scaleFn(i) : 1;
+        dummy.scale.set(s, s, s);
+        dummy.rotation.y = (i * 1.7) % (Math.PI * 2);
+        dummy.updateMatrix();
+        inst.setMatrixAt(i, dummy.matrix);
+    });
+    inst.castShadow = true; inst.receiveShadow = true;
+    scene.add(inst);
+    return inst;
+}
+// Troncos y copas
+const trunks = makeInstanced(trunkGeo, trunkMat, treePositions, 0.28, i => treePositions[i].s);
+const foliages = new THREE.InstancedMesh(foliageGeo, foliageMat, Math.max(1, treePositions.length));
+{
+    const dummy = new THREE.Object3D();
+    treePositions.forEach((p, i) => {
+        dummy.position.set(p.x, p.h + 0.75 * p.s, p.z);
+        dummy.scale.set(p.s, p.s, p.s);
+        dummy.rotation.y = i;
+        dummy.updateMatrix();
+        foliages.setMatrixAt(i, dummy.matrix);
+    });
+    foliages.castShadow = true; foliages.receiveShadow = true;
+    scene.add(foliages);
+}
+makeInstanced(rockGeo, rockMat, stonePositions, 0.12, () => 1.5);
+makeInstanced(new THREE.OctahedronGeometry(0.2, 0), goldMat, goldPositions, 0.14, () => 1.3);
+makeInstanced(new THREE.OctahedronGeometry(0.19, 0), ironMat, ironPositions, 0.14, () => 1.3);
+makeInstanced(berryGeo, berryMat, berryPositions, 0.35, () => 1.2);
+
+// Rocas decorativas y flores
+const decorRocks = [];
+const decorFlowers = [];
+for (let z = 0; z < MAP_SIZE; z++) for (let x = 0; x < MAP_SIZE; x++) {
+    if (map[z][x].terrain === 'grass' && !map[z][x].resource && Math.random() < 0.045) decorRocks.push({ x, z, h: map[z][x].height });
+}
+makeInstanced(rockGeo, rockMat, decorRocks, 0.08, () => 0.6);
+const flowerGeo = new THREE.SphereGeometry(0.07, 5, 5);
+const flowerMat = new THREE.MeshStandardMaterial({ color: '#ffe066', roughness: 0.6 });
+const flowerMat2 = new THREE.MeshStandardMaterial({ color: '#e07090', roughness: 0.6 });
+const flowerListA = [], flowerListB = [];
+for (let z = 0; z < MAP_SIZE; z++) for (let x = 0; x < MAP_SIZE; x++) {
+    if (map[z][x].terrain === 'grass' && !map[z][x].resource && Math.random() < 0.09) {
+        const item = { x: x + (Math.random() - 0.5) * 0.6, z: z + (Math.random() - 0.5) * 0.6, h: map[z][x].height };
+        (Math.random() < 0.5 ? flowerListA : flowerListB).push(item);
+    }
+}
+makeInstanced(flowerGeo, flowerMat, flowerListA, 0.12, () => 1);
+makeInstanced(flowerGeo, flowerMat2, flowerListB, 0.12, () => 1);
+
+// ---------- CONSTRUCTOR DE EDIFICIOS 3D ----------
+const matCache = {};
+function getMat(color, opts = {}) {
+    const key = color + JSON.stringify(opts);
+    if (!matCache[key]) matCache[key] = new THREE.MeshStandardMaterial({ color, roughness: opts.rough ?? 0.85, metalness: opts.metal ?? 0.05, emissive: opts.emissive || '#000', emissiveIntensity: opts.emissiveIntensity ?? 0 });
+    return matCache[key];
+}
+
+function buildBuildingMesh(type, owner) {
+    const g = new THREE.Group();
+    const isEnemy = owner === 'enemy';
+    const teamColor = isEnemy ? '#b02020' : '#d4af37';
+    const stone = getMat('#888680');
+    const stoneDark = getMat('#66645e');
+    const wood = getMat('#7a5530');
+    const woodDark = getMat('#4e341c');
+    const wall = getMat(isEnemy ? '#8a6a6a' : '#c9b28a');
+    const roof = getMat(isEnemy ? '#7a2020' : '#a33a24');
+    const roofDark = getMat(isEnemy ? '#501010' : '#6a2014');
+    const windowMat = getMat('#ffe27a', { emissive: '#ffcc33', emissiveIntensity: 0.6 });
+    const teamMat = getMat(teamColor, { rough: 0.6 });
+
+    const add = (geo, mat, x, y, z, cast = true) => {
+        const m = new THREE.Mesh(geo, mat);
+        m.position.set(x, y, z);
+        m.castShadow = cast; m.receiveShadow = true;
+        g.add(m);
+        return m;
+    };
+
+    if (type === 'house') {
+        add(new THREE.BoxGeometry(1.3, 0.22, 1.2), stone, 0, 0.11, 0);
+        add(new THREE.BoxGeometry(1.1, 0.75, 1.0), wall, 0, 0.6, 0);
+        // Vigas de madera
+        add(new THREE.BoxGeometry(1.14, 0.08, 1.04), woodDark, 0, 0.95, 0);
+        add(new THREE.BoxGeometry(0.08, 0.75, 1.02), woodDark, -0.3, 0.6, 0);
+        add(new THREE.BoxGeometry(0.08, 0.75, 1.02), woodDark, 0.3, 0.6, 0);
+        // Tejado a dos aguas
+        const roofGeo = new THREE.ConeGeometry(1.02, 0.72, 4);
+        const rm = add(roofGeo, roof, 0, 1.42, 0);
+        rm.rotation.y = Math.PI / 4;
+        // Chimenea
+        add(new THREE.BoxGeometry(0.18, 0.4, 0.18), stoneDark, 0.32, 1.55, -0.15);
+        // Puerta y ventanas
+        add(new THREE.BoxGeometry(0.26, 0.44, 0.06), woodDark, 0, 0.42, 0.51);
+        add(new THREE.BoxGeometry(0.16, 0.18, 0.05), windowMat, -0.32, 0.72, 0.51, false);
+        add(new THREE.BoxGeometry(0.16, 0.18, 0.05), windowMat, 0.32, 0.72, 0.51, false);
+        // Bandera
+        add(new THREE.BoxGeometry(0.04, 0.6, 0.04), woodDark, 0.55, 1.3, 0.35);
+        const flag = add(new THREE.BoxGeometry(0.32, 0.2, 0.03), teamMat, 0.72, 1.5, 0.35);
+        flag.userData.flag = true;
+    } else if (type === 'farm') {
+        add(new THREE.BoxGeometry(1.5, 0.08, 1.4), getMat('#8a7440'), 0, 0.04, 0);
+        const cropMat = getMat(isEnemy ? '#aa8020' : '#e0bc30');
+        for (let i = -0.55; i <= 0.55; i += 0.22) {
+            add(new THREE.BoxGeometry(0.09, 0.3, 1.25), cropMat, i, 0.22, 0);
+        }
+        // Cerca
+        for (let i = -0.7; i <= 0.7; i += 0.35) {
+            add(new THREE.BoxGeometry(0.05, 0.22, 0.05), wood, i, 0.14, 0.7);
+            add(new THREE.BoxGeometry(0.05, 0.22, 0.05), wood, i, 0.14, -0.7);
+        }
+    } else if (type === 'lumber') {
+        add(new THREE.BoxGeometry(1.2, 0.16, 1.1), stone, 0, 0.08, 0);
+        add(new THREE.BoxGeometry(1.0, 0.55, 0.9), wood, 0, 0.42, 0);
+        const r = add(new THREE.ConeGeometry(0.9, 0.5, 4), roofDark, 0, 0.96, 0); r.rotation.y = Math.PI / 4;
+        // Troncos apilados
+        for (let i = 0; i < 3; i++) {
+            const log = add(new THREE.CylinderGeometry(0.1, 0.1, 0.7, 6), getMat('#6a4422'), 0.65, 0.12 + i * 0.18, -0.25 + i * 0.12);
+            log.rotation.x = Math.PI / 2;
+        }
+        // Sierra
+        add(new THREE.BoxGeometry(0.06, 0.3, 0.45), getMat('#ccc', { metal: 0.8, rough: 0.3 }), -0.45, 0.55, 0.3);
+    } else if (type === 'mine') {
+        add(new THREE.BoxGeometry(1.2, 0.16, 1.1), stone, 0, 0.08, 0);
+        add(new THREE.BoxGeometry(1.0, 0.55, 0.9), stoneDark, 0, 0.42, 0);
+        const r = add(new THREE.ConeGeometry(0.85, 0.45, 4), getMat('#555'), 0, 0.92, 0); r.rotation.y = Math.PI / 4;
+        // Entrada de mina
+        add(new THREE.BoxGeometry(0.4, 0.42, 0.1), getMat('#1a1510'), 0, 0.34, 0.47);
+        // Vagoneta
+        add(new THREE.BoxGeometry(0.35, 0.22, 0.28), getMat('#555', { metal: 0.6 }), 0.6, 0.2, 0.2);
+        add(new THREE.BoxGeometry(0.25, 0.1, 0.18), getMat('#e0b830', { metal: 0.7, rough: 0.3 }), 0.6, 0.34, 0.2);
+    } else if (type === 'barracks') {
+        add(new THREE.BoxGeometry(1.7, 0.22, 1.5), stone, 0, 0.11, 0);
+        add(new THREE.BoxGeometry(1.5, 0.85, 1.3), wall, 0, 0.65, 0);
+        add(new THREE.BoxGeometry(1.56, 0.1, 1.36), woodDark, 0, 1.1, 0);
+        const rm = add(new THREE.ConeGeometry(1.32, 0.78, 4), roof, 0, 1.56, 0); rm.rotation.y = Math.PI / 4;
+        // Puerta grande
+        add(new THREE.BoxGeometry(0.42, 0.62, 0.08), woodDark, 0, 0.52, 0.66);
+        // Estandartes
+        add(new THREE.BoxGeometry(0.14, 0.5, 0.04), teamMat, -0.62, 1.1, 0.67);
+        add(new THREE.BoxGeometry(0.14, 0.5, 0.04), teamMat, 0.62, 1.1, 0.67);
+        // Lanzas
+        add(new THREE.CylinderGeometry(0.03, 0.03, 1.2, 5), woodDark, -0.82, 0.8, 0.5);
+        add(new THREE.CylinderGeometry(0.03, 0.03, 1.2, 5), woodDark, 0.82, 0.8, 0.5);
+    } else if (type === 'tower') {
+        add(new THREE.CylinderGeometry(0.48, 0.58, 1.5, 8), stone, 0, 0.75, 0);
+        add(new THREE.CylinderGeometry(0.6, 0.6, 0.16, 8), stoneDark, 0, 1.55, 0);
+        // Almenas
+        for (let i = 0; i < 8; i++) {
+            const a = (i / 8) * Math.PI * 2;
+            add(new THREE.BoxGeometry(0.16, 0.22, 0.16), stoneDark, Math.cos(a) * 0.52, 1.72, Math.sin(a) * 0.52);
+        }
+        const cone = add(new THREE.ConeGeometry(0.52, 0.65, 8), roof, 0, 2.15, 0);
+        add(new THREE.CylinderGeometry(0.02, 0.02, 0.55, 5), woodDark, 0, 2.7, 0);
+        const flag = add(new THREE.BoxGeometry(0.3, 0.18, 0.03), teamMat, 0.16, 2.88, 0);
+        flag.userData.flag = true;
+    } else if (type === 'wall') {
+        add(new THREE.BoxGeometry(0.95, 0.7, 0.45), stone, 0, 0.35, 0);
+        for (let i = -0.35; i <= 0.35; i += 0.35) add(new THREE.BoxGeometry(0.18, 0.18, 0.45), stoneDark, i, 0.78, 0);
+    } else if (type === 'market') {
+        add(new THREE.BoxGeometry(1.6, 0.14, 1.4), wood, 0, 0.07, 0);
+        add(new THREE.BoxGeometry(1.3, 0.5, 1.1), wall, 0, 0.4, 0);
+        // Toldo a rayas
+        for (let i = -0.6; i <= 0.6; i += 0.3) {
+            add(new THREE.BoxGeometry(0.28, 0.08, 1.3), getMat(i < 0 ? '#c03030' : '#f0d080'), i, 0.86, 0.1);
+        }
+        // Cajas
+        add(new THREE.BoxGeometry(0.28, 0.22, 0.28), wood, -0.45, 0.26, 0.5);
+        add(new THREE.BoxGeometry(0.24, 0.18, 0.24), woodDark, 0.45, 0.24, 0.45);
+    } else if (type === 'smith') {
+        add(new THREE.BoxGeometry(1.4, 0.18, 1.3), stoneDark, 0, 0.09, 0);
+        add(new THREE.BoxGeometry(1.15, 0.75, 1.05), stone, 0, 0.55, 0);
+        const rm = add(new THREE.ConeGeometry(1.0, 0.55, 4), getMat('#444'), 0, 1.15, 0); rm.rotation.y = Math.PI / 4;
+        // Horno
+        add(new THREE.BoxGeometry(0.42, 0.42, 0.2), getMat('#222'), 0, 0.45, 0.5);
+        add(new THREE.BoxGeometry(0.28, 0.26, 0.08), getMat('#ff7a1a', { emissive: '#ff5500', emissiveIntensity: 1.2 }), 0, 0.42, 0.58, false);
+        // Chimenea
+        add(new THREE.BoxGeometry(0.22, 0.55, 0.22), stoneDark, 0.35, 1.35, -0.25);
+        // Yunque
+        add(new THREE.BoxGeometry(0.26, 0.12, 0.16), getMat('#2a2a2a', { metal: 0.7 }), 0.6, 0.22, 0.35);
+    } else if (type === 'towncenter') {
+        add(new THREE.BoxGeometry(2.1, 0.28, 1.9), stone, 0, 0.14, 0);
+        add(new THREE.BoxGeometry(1.85, 1.0, 1.65), wall, 0, 0.78, 0);
+        add(new THREE.BoxGeometry(1.92, 0.12, 1.72), woodDark, 0, 1.32, 0);
+        const rm = add(new THREE.ConeGeometry(1.65, 1.0, 4), roof, 0, 1.92, 0); rm.rotation.y = Math.PI / 4;
+        // Entrada
+        add(new THREE.BoxGeometry(0.45, 0.7, 0.08), woodDark, 0, 0.6, 0.84);
+        // Ventanas
+        add(new THREE.BoxGeometry(0.22, 0.26, 0.06), windowMat, -0.55, 0.95, 0.84, false);
+        add(new THREE.BoxGeometry(0.22, 0.26, 0.06), windowMat, 0.55, 0.95, 0.84, false);
+        add(new THREE.BoxGeometry(0.26, 0.26, 0.06), windowMat, 0, 1.05, 0.84, false);
+        // Torre central
+        add(new THREE.BoxGeometry(0.5, 0.7, 0.5), wall, 0, 2.45, 0);
+        const spire = add(new THREE.ConeGeometry(0.45, 0.65, 4), roofDark, 0, 3.1, 0); spire.rotation.y = Math.PI / 4;
+        add(new THREE.CylinderGeometry(0.025, 0.025, 0.7, 5), woodDark, 0, 3.6, 0);
+        const flag = add(new THREE.BoxGeometry(0.48, 0.28, 0.04), teamMat, 0.26, 3.8, 0);
+        flag.userData.flag = true;
+        // Antorchas
+        add(new THREE.BoxGeometry(0.06, 0.06, 0.06), getMat('#ffaa22', { emissive: '#ff8800', emissiveIntensity: 1.5 }), -0.8, 0.9, 0.86, false);
+        add(new THREE.BoxGeometry(0.06, 0.06, 0.06), getMat('#ffaa22', { emissive: '#ff8800', emissiveIntensity: 1.5 }), 0.8, 0.9, 0.86, false);
     }
 
-    if (u.hp < u.maxHp) {
-        ctx.fillStyle = '#000'; ctx.fillRect(sx - 9, sy - 34, 18, 4);
-        ctx.fillStyle = isEnemy ? '#f00' : '#0f0';
-        ctx.fillRect(sx - 9, sy - 34, 18 * Math.max(0, u.hp / u.maxHp), 4);
+    // Andamio de construcción (se oculta al terminar)
+    const scaffold = new THREE.Group();
+    const scafMat = getMat('#b88a4a', { rough: 0.9 });
+    const w = type === 'towncenter' ? 1.1 : 0.78;
+    const h = type === 'towncenter' ? 1.6 : 1.05;
+    for (const sx of [-w, w]) for (const sz of [-w, w]) {
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, h, 5), scafMat);
+        pole.position.set(sx, h / 2, sz);
+        pole.castShadow = true;
+        scaffold.add(pole);
     }
+    const beamGeo = new THREE.BoxGeometry(w * 2 + 0.1, 0.05, 0.05);
+    for (const y of [h * 0.45, h * 0.9]) {
+        for (const sz of [-w, w]) {
+            const b = new THREE.Mesh(beamGeo, scafMat);
+            b.position.set(0, y, sz);
+            scaffold.add(b);
+        }
+    }
+    scaffold.visible = false;
+    g.add(scaffold);
+    g.userData.scaffold = scaffold;
+    g.userData.flag = g.children.find(c => c.userData.flag);
+    return g;
+}
+
+// ---------- CONSTRUCTOR DE UNIDADES 3D ----------
+function buildUnitMesh(type, owner) {
+    const g = new THREE.Group();
+    const isEnemy = owner === 'enemy';
+    const skin = getMat('#e8c090');
+    const tunic = getMat(isEnemy ? '#8a3030' : '#3f6a34');
+    const armor = getMat(isEnemy ? '#7a5a5a' : '#8a8a8a', { metal: 0.5, rough: 0.45 });
+    const dark = getMat('#2e2014');
+    const teamMat = getMat(isEnemy ? '#c02020' : '#e0b830');
+
+    const add = (geo, mat, x, y, z) => {
+        const m = new THREE.Mesh(geo, mat);
+        m.position.set(x, y, z);
+        m.castShadow = true; m.receiveShadow = true;
+        g.add(m);
+        return m;
+    };
+
+    if (type === 'villager') {
+        add(new THREE.CylinderGeometry(0.13, 0.17, 0.42, 6), tunic, 0, 0.32, 0); // cuerpo
+        add(new THREE.SphereGeometry(0.12, 8, 8), skin, 0, 0.62, 0); // cabeza
+        add(new THREE.ConeGeometry(0.15, 0.16, 6), tunic, 0, 0.72, 0); // capucha
+        // Piernas
+        const legL = add(new THREE.BoxGeometry(0.08, 0.2, 0.08), dark, -0.07, 0.1, 0);
+        const legR = add(new THREE.BoxGeometry(0.08, 0.2, 0.08), dark, 0.07, 0.1, 0);
+        // Herramienta
+        const tool = new THREE.Group();
+        const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.42, 5), getMat('#7a5028'));
+        handle.position.y = 0.2;
+        const head = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.05, 0.05), getMat('#bbb', { metal: 0.7, rough: 0.3 }));
+        head.position.set(0.05, 0.4, 0);
+        tool.add(handle, head);
+        tool.position.set(0.18, 0.3, 0.05);
+        g.add(tool);
+        // Mochila de recursos
+        const pack = add(new THREE.BoxGeometry(0.18, 0.2, 0.14), getMat('#8a6a3a'), -0.18, 0.36, -0.02);
+        pack.visible = false;
+        g.userData.pack = pack;
+        g.userData.tool = tool;
+        g.userData.legL = legL; g.userData.legR = legR;
+    } else if (type === 'soldier') {
+        add(new THREE.CylinderGeometry(0.15, 0.18, 0.44, 6), armor, 0, 0.34, 0);
+        add(new THREE.SphereGeometry(0.12, 8, 8), getMat('#ccc', { metal: 0.5, rough: 0.4 }), 0, 0.66, 0); // casco
+        add(new THREE.BoxGeometry(0.08, 0.1, 0.26), teamMat, 0, 0.78, 0); // penacho
+        const legL = add(new THREE.BoxGeometry(0.09, 0.2, 0.09), dark, -0.08, 0.1, 0);
+        const legR = add(new THREE.BoxGeometry(0.09, 0.2, 0.09), dark, 0.08, 0.1, 0);
+        // Escudo
+        add(new THREE.CylinderGeometry(0.2, 0.2, 0.05, 8), getMat(isEnemy ? '#601010' : '#1a4a7a'), -0.22, 0.38, 0.12).rotation.x = Math.PI / 2;
+        // Espada
+        const sword = add(new THREE.BoxGeometry(0.05, 0.52, 0.03), getMat('#ddd', { metal: 0.8, rough: 0.25 }), 0.22, 0.55, 0.1);
+        g.userData.sword = sword;
+        g.userData.legL = legL; g.userData.legR = legR;
+    } else if (type === 'archer') {
+        add(new THREE.CylinderGeometry(0.13, 0.16, 0.4, 6), getMat(isEnemy ? '#7a4545' : '#5a6a3a'), 0, 0.32, 0);
+        add(new THREE.SphereGeometry(0.11, 8, 8), skin, 0, 0.6, 0);
+        add(new THREE.ConeGeometry(0.14, 0.14, 6), getMat(isEnemy ? '#5a2020' : '#2a4a1a'), 0, 0.7, 0);
+        const legL = add(new THREE.BoxGeometry(0.08, 0.2, 0.08), dark, -0.07, 0.1, 0);
+        const legR = add(new THREE.BoxGeometry(0.08, 0.2, 0.08), dark, 0.07, 0.1, 0);
+        // Arco
+        const bow = add(new THREE.TorusGeometry(0.24, 0.025, 6, 12, Math.PI), getMat('#8b5a2b'), 0.2, 0.42, 0.1);
+        bow.rotation.z = -Math.PI / 2;
+        g.userData.legL = legL; g.userData.legR = legR;
+    } else if (type === 'knight') {
+        const horseMat = getMat(isEnemy ? '#4a2a2a' : '#5a3a1c');
+        const body = add(new THREE.BoxGeometry(0.34, 0.34, 0.75), horseMat, 0, 0.48, 0);
+        const neck = add(new THREE.BoxGeometry(0.18, 0.42, 0.2), horseMat, 0, 0.78, 0.32);
+        const head = add(new THREE.BoxGeometry(0.16, 0.18, 0.3), horseMat, 0, 0.96, 0.44);
+        const legFL = add(new THREE.BoxGeometry(0.08, 0.34, 0.08), horseMat, -0.12, 0.17, 0.28);
+        const legFR = add(new THREE.BoxGeometry(0.08, 0.34, 0.08), horseMat, 0.12, 0.17, 0.28);
+        const legBL = add(new THREE.BoxGeometry(0.08, 0.34, 0.08), horseMat, -0.12, 0.17, -0.28);
+        const legBR = add(new THREE.BoxGeometry(0.08, 0.34, 0.08), horseMat, 0.12, 0.17, -0.28);
+        const tail = add(new THREE.BoxGeometry(0.07, 0.28, 0.07), dark, 0, 0.5, -0.42);
+        // Jinete
+        add(new THREE.CylinderGeometry(0.14, 0.16, 0.42, 6), armor, 0, 0.88, -0.05);
+        add(new THREE.SphereGeometry(0.11, 8, 8), getMat('#ccc', { metal: 0.5 }), 0, 1.16, -0.05);
+        add(new THREE.BoxGeometry(0.06, 0.1, 0.2), teamMat, 0, 1.27, -0.05);
+        // Lanza
+        add(new THREE.CylinderGeometry(0.025, 0.025, 1.3, 5), getMat('#ddd'), 0.22, 1.0, 0.2).rotation.x = 0.25;
+        g.userData.legs = [legFL, legFR, legBL, legBR];
+    }
+    return g;
 }
 
 // ---------- ENTIDADES ----------
 let nextId = 1;
-function createVillager(x, y, owner = 'player') {
-    game.units.push({ id: nextId++, type: 'villager', owner, x, y, tx: x, ty: y, speed: 1.15, state: 'idle', carry: 0, carryType: null, maxHp: 30, hp: 30, selected: false, attack: 2, range: 0.7, cooldown: 0 });
-}
-function createSoldier(x, y, owner = 'player') {
-    game.units.push({ id: nextId++, type: 'soldier', owner, x, y, tx: x, ty: y, speed: 0.95, state: 'idle', maxHp: 60, hp: 60, selected: false, attack: 10 + (owner === 'player' ? game.attackBonus : 0), range: 0.9, cooldown: 0 });
-}
-function createArcher(x, y, owner = 'player') {
-    game.units.push({ id: nextId++, type: 'archer', owner, x, y, tx: x, ty: y, speed: 1.05, state: 'idle', maxHp: 40, hp: 40, selected: false, attack: 8 + (owner === 'player' ? game.attackBonus : 0), range: 4.5, cooldown: 0 });
-}
-function createKnight(x, y, owner = 'player') {
-    game.units.push({ id: nextId++, type: 'knight', owner, x, y, tx: x, ty: y, speed: 1.5, state: 'idle', maxHp: 90, hp: 90, selected: false, attack: 15 + (owner === 'player' ? game.attackBonus : 0), range: 0.9, cooldown: 0 });
-}
-function createBuilding(type, x, y, owner = 'player', instant = false) {
-    const hpMap = { house: 80, farm: 60, barracks: 220, tower: 280, wall: 150, market: 180, smith: 200, towncenter: 600 };
-    game.buildings.push({ id: nextId++, type, owner, x, y, maxHp: hpMap[type], hp: hpMap[type], progress: instant ? 1 : 0, buildTime: { house: 6, farm: 5, barracks: 12, tower: 10, wall: 2, market: 10, smith: 10, towncenter: 15 }[type], selected: false });
+function worldPos(x, z) {
+    return new THREE.Vector3(x - HALF, getHeightAt(x, z), z - HALF);
 }
 
-const center = Math.floor(MAP_SIZE / 2);
-createBuilding('towncenter', center, center, 'player', true);
-createVillager(center + 1, center); createVillager(center + 1, center + 1);
-createVillager(center, center + 1); createVillager(center - 1, center + 1);
-createSoldier(center - 1, center);
+function addBuildingEntity(type, x, z, owner = 'player', instant = false) {
+    const hpMap = { house: 80, farm: 60, lumber: 120, mine: 140, barracks: 220, tower: 280, wall: 150, market: 180, smith: 200, towncenter: 600 };
+    const buildTimeMap = { house: 6, farm: 5, lumber: 8, mine: 9, barracks: 12, tower: 10, wall: 2, market: 10, smith: 10, towncenter: 15 };
+    const mesh = buildBuildingMesh(type, owner);
+    const pos = worldPos(x, z);
+    mesh.position.copy(pos);
+    mesh.rotation.y = owner === 'enemy' ? Math.PI : 0;
+    scene.add(mesh);
+    const b = {
+        id: nextId++, type, owner, x, z,
+        maxHp: hpMap[type], hp: hpMap[type],
+        progress: instant ? 1 : 0,
+        buildTime: buildTimeMap[type],
+        mesh, selected: false,
+        smokeTimer: 0,
+    };
+    if (b.progress < 1) mesh.userData.scaffold.visible = true;
+    game.buildings.push(b);
+    return b;
+}
 
-const ex = MAP_SIZE - 5, ey = MAP_SIZE - 5;
-createBuilding('towncenter', ex, ey, 'enemy', true);
-createBuilding('barracks', ex - 2, ey, 'enemy', true);
-createVillager(ex - 1, ey - 1, 'enemy'); createVillager(ex - 1, ey - 2, 'enemy');
-createSoldier(ex - 2, ey - 1, 'enemy');
+function addUnitEntity(type, x, z, owner = 'player') {
+    const mesh = buildUnitMesh(type, owner);
+    const pos = worldPos(x, z);
+    mesh.position.copy(pos);
+    scene.add(mesh);
+    const stats = {
+        villager: { hp: 30, speed: 1.45, attack: 2, range: 0.7 },
+        soldier: { hp: 60, speed: 1.25, attack: 10, range: 0.95 },
+        archer: { hp: 40, speed: 1.35, attack: 8, range: 4.8 },
+        knight: { hp: 95, speed: 1.9, attack: 16, range: 1.0 },
+    }[type];
+    const u = {
+        id: nextId++, type, owner, x, z, tx: x, tz: z,
+        speed: stats.speed, state: 'idle', carry: 0, carryType: null,
+        maxHp: stats.hp, hp: stats.hp, selected: false,
+        attack: stats.attack + (owner === 'player' ? game.attackBonus : 0),
+        range: stats.range, cooldown: 0, mesh, facing: 0, walkPhase: Math.random() * 6
+    };
+    game.units.push(u);
+    return u;
+}
 
-buildChunkCache();
+// Posición inicial
+const C = Math.floor(MAP_SIZE / 2);
+addBuildingEntity('towncenter', C, C, 'player', true);
+addUnitEntity('villager', C + 1.2, C, 'player');
+addUnitEntity('villager', C + 1.5, C + 1.2, 'player');
+addUnitEntity('villager', C + 0.2, C + 1.5, 'player');
+addUnitEntity('villager', C - 1.2, C + 1.2, 'player');
+addUnitEntity('soldier', C - 1.2, C, 'player');
+
+const EX = MAP_SIZE - 5, EZ = MAP_SIZE - 5;
+addBuildingEntity('towncenter', EX, EZ, 'enemy', true);
+addBuildingEntity('barracks', EX - 2, EZ, 'enemy', true);
+addUnitEntity('villager', EX - 1, EZ - 1, 'enemy');
+addUnitEntity('soldier', EX - 2, EZ - 1, 'enemy');
+
+// ---------- MARCADORES 3D ----------
+const markerMat = new THREE.MeshBasicMaterial({ color: '#40ff60', transparent: true, opacity: 0.75, side: THREE.DoubleSide });
+const moveMarker = new THREE.Mesh(new THREE.RingGeometry(0.18, 0.32, 24), markerMat);
+moveMarker.rotation.x = -Math.PI / 2;
+moveMarker.visible = false;
+scene.add(moveMarker);
+let markerLife = 0;
+
+// Fantasma de colocación
+let ghostMesh = null;
+let ghostTile = null;
+const tileHighlightGeo = new THREE.PlaneGeometry(1, 1);
+const tileHighlightMat = new THREE.MeshBasicMaterial({ color: '#40ff60', transparent: true, opacity: 0.45, side: THREE.DoubleSide });
+const tileHighlight = new THREE.Mesh(tileHighlightGeo, tileHighlightMat);
+tileHighlight.rotation.x = -Math.PI / 2;
+tileHighlight.visible = false;
+scene.add(tileHighlight);
+
+// ---------- PARTÍCULAS 3D ----------
+const particles = [];
+const particleGeo = new THREE.BoxGeometry(0.08, 0.08, 0.08);
+const smokeMat = new THREE.MeshBasicMaterial({ color: '#d0d0d0', transparent: true, opacity: 0.55 });
+const dustMat = new THREE.MeshBasicMaterial({ color: '#c9b48a', transparent: true, opacity: 0.5 });
+const hitMat = new THREE.MeshBasicMaterial({ color: '#ffe066', transparent: true, opacity: 0.8 });
+function spawnParticle3D(x, y, z, type) {
+    if (particles.length > 140) return;
+    const mat = type === 'smoke' ? smokeMat : type === 'dust' ? dustMat : hitMat;
+    const m = new THREE.Mesh(particleGeo, mat.clone());
+    m.position.set(x - HALF, y, z - HALF);
+    scene.add(m);
+    particles.push({
+        mesh: m, life: 1,
+        vx: (Math.random() - 0.5) * 0.25,
+        vy: type === 'smoke' ? 0.45 + Math.random() * 0.25 : 0.2,
+        vz: (Math.random() - 0.5) * 0.25
+    });
+}
+function updateParticles3D(dt) {
+    for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        p.mesh.position.x += p.vx * dt * 0.02;
+        p.mesh.position.y += p.vy * dt * 0.02;
+        p.mesh.position.z += p.vz * dt * 0.02;
+        p.life -= dt * 0.0016;
+        p.mesh.material.opacity = Math.max(0, p.life * 0.55);
+        p.mesh.scale.setScalar(0.7 + (1 - p.life) * 1.4);
+        if (p.life <= 0) {
+            scene.remove(p.mesh);
+            p.mesh.material.dispose();
+            particles.splice(i, 1);
+        }
+    }
+}
 
 // ---------- LÓGICA ----------
 function update(dt) {
     if (game.gameOver) return;
     const now = performance.now();
 
-    const camSpeed = 0.65 * dt;
-    if (game.keys['ArrowLeft'] || game.keys['a']) game.camera.x += camSpeed;
-    if (game.keys['ArrowRight'] || game.keys['d']) game.camera.x -= camSpeed;
-    if (game.keys['ArrowUp'] || game.keys['w']) game.camera.y += camSpeed;
-    if (game.keys['ArrowDown'] || game.keys['s']) game.camera.y -= camSpeed;
+    // Cámara teclado / bordes
+    const camSpeed = 10 * dt;
+    let mvX = 0, mvZ = 0;
+    if (game.keys['ArrowLeft'] || game.keys['a']) mvX -= 1;
+    if (game.keys['ArrowRight'] || game.keys['d']) mvX += 1;
+    if (game.keys['ArrowUp'] || game.keys['w']) mvZ -= 1;
+    if (game.keys['ArrowDown'] || game.keys['s']) mvZ += 1;
+    // Transformar según ángulo de cámara
+    const ca = camState.angle;
+    camState.target.x += (mvX * Math.cos(ca) + mvZ * Math.sin(ca)) * camSpeed;
+    camState.target.z += (-mvX * Math.sin(ca) + mvZ * Math.cos(ca)) * camSpeed;
+    // Limitar cámara al mapa
+    camState.target.x = Math.max(-HALF + 4, Math.min(HALF - 4, camState.target.x));
+    camState.target.z = Math.max(-HALF + 4, Math.min(HALF - 4, camState.target.z));
+    camState.target.y = getHeightAt(camState.target.x + HALF, camState.target.z + HALF) * 0.6 + 0.4;
+    updateCamera();
 
-    const edge = 18;
-    if (game.mouseScreen.x < edge) game.camera.x += camSpeed * 0.8;
-    if (game.mouseScreen.x > W - edge) game.camera.x -= camSpeed * 0.8;
-    if (game.mouseScreen.y < edge && game.mouseScreen.y > 0) game.camera.y += camSpeed * 0.8;
-    if (game.mouseScreen.y > H - edge) game.camera.y -= camSpeed * 0.8;
+    // Agua animada
+    const t = now * 0.001;
+    for (const wm of waterMeshes) {
+        wm.position.y = wm.userData.baseY + Math.sin(t * 1.8 + wm.userData.phase) * 0.035;
+    }
 
-    game.camera.x = Math.max(-W * 1.4, Math.min(W * 1.4, game.camera.x));
-    game.camera.y = Math.max(-H * 1.6, Math.min(H * 1.6, game.camera.y));
+    // Banderas ondeando
+    for (const b of game.buildings) {
+        const flag = b.mesh.userData.flag;
+        if (flag) flag.rotation.y = Math.sin(t * 3 + b.id) * 0.35;
+    }
 
-    updateParticles(dt);
+    // Marcador de movimiento
+    if (markerLife > 0) {
+        markerLife -= dt * 0.0015;
+        moveMarker.scale.setScalar(1 + (1 - markerLife) * 1.3);
+        moveMarker.material.opacity = markerLife * 0.8;
+        if (markerLife <= 0) moveMarker.visible = false;
+    }
 
-    // Construcción
+    // Construcción progresiva
     for (const b of game.buildings) {
         if (b.progress < 1) {
             let builders = 0;
             for (const u of game.units) if (u.type === 'villager' && u.owner === b.owner && u.state === 'building' && u.buildTarget === b) builders++;
-            const rate = (builders > 0 ? builders * 1.5 : 0.3) / b.buildTime;
+            const rate = (builders > 0 ? builders * 1.6 : 0.35) / b.buildTime;
             b.progress = Math.min(1, b.progress + rate * (dt / 1000));
-            if (b.progress >= 1 && builders > 0) for (const u of game.units) if (u.buildTarget === b) { u.buildTarget = null; u.state = 'idle'; }
+            if (b.progress >= 1) {
+                b.mesh.userData.scaffold.visible = false;
+                for (const u of game.units) if (u.buildTarget === b) { u.buildTarget = null; u.state = 'idle'; }
+            }
+        }
+        // Humo de chimeneas
+        b.smokeTimer += dt;
+        if (b.smokeTimer > 900 && b.progress >= 1 && (b.type === 'house' || b.type === 'smith' || b.type === 'towncenter')) {
+            b.smokeTimer = 0;
+            spawnParticle3D(b.x + 0.3, getHeightAt(b.x, b.z) + 1.8, b.z - 0.15, 'smoke');
         }
     }
 
-    // Aldeanos
+    // Aldeanos IA del jugador
     for (const u of game.units) {
         if (u.type !== 'villager' || u.owner !== 'player') continue;
         if (u.state === 'idle') {
+            // 1º obras sin terminar
             let best = null, bestDist = 999, bestType = null;
             for (const b of game.buildings) {
                 if (b.owner === 'player' && b.progress < 1) {
-                    const d = Math.hypot(b.x - u.x, b.y - u.y);
-                    if (d < bestDist) { bestDist = d; best = { x: b.x, y: b.y }; bestType = 'building'; }
+                    const d = Math.hypot(b.x - u.x, b.z - u.z);
+                    if (d < bestDist) { bestDist = d; best = { x: b.x, z: b.z }; bestType = 'building'; }
                 }
             }
+            // 2º recursos
             if (!best) {
-                for (let y = 0; y < MAP_SIZE; y++) for (let x = 0; x < MAP_SIZE; x++) {
-                    const r = map[y][x].resource;
+                for (let z = 0; z < MAP_SIZE; z++) for (let x = 0; x < MAP_SIZE; x++) {
+                    const r = map[z][x].resource;
                     if (r && r.amount > 0) {
-                        const d = Math.hypot(x - u.x, y - u.y);
-                        if (d < bestDist) { bestDist = d; best = { x, y }; bestType = 'resource'; }
+                        const d = Math.hypot(x - u.x, z - u.z);
+                        if (d < bestDist) { bestDist = d; best = { x, z }; bestType = 'resource'; }
                     }
                 }
             }
-            if (best) { u.tx = best.x; u.ty = best.y; u.state = bestType === 'building' ? 'toBuild' : 'toResource'; }
+            if (best) { u.tx = best.x; u.tz = best.z; u.state = bestType === 'building' ? 'toBuild' : 'toResource'; }
         } else if (u.state === 'toBuild') {
-            const b = game.buildings.find(bd => bd.owner === 'player' && bd.progress < 1 && Math.hypot(bd.x - u.tx, bd.y - u.ty) < 1);
+            const b = game.buildings.find(bd => bd.owner === 'player' && bd.progress < 1 && Math.hypot(bd.x - u.tx, bd.z - u.tz) < 1);
             if (b) {
-                if (Math.hypot(b.x - u.x, b.y - u.y) < 1.2) { u.state = 'building'; u.buildTarget = b; }
-                else { u.tx = b.x; u.ty = b.y; }
+                if (Math.hypot(b.x - u.x, b.z - u.z) < 1.3) { u.state = 'building'; u.buildTarget = b; }
+                else { u.tx = b.x; u.tz = b.z; }
             } else u.state = 'idle';
         } else if (u.state === 'toResource') {
-            if (Math.hypot(u.tx - u.x, u.ty - u.y) < 0.7) {
-                const r = map[Math.floor(u.ty)]?.[Math.floor(u.tx)]?.resource;
+            if (Math.hypot(u.tx - u.x, u.tz - u.z) < 0.8) {
+                const r = map[Math.floor(u.tz)]?.[Math.floor(u.tx)]?.resource;
                 if (r && r.amount > 0) {
                     const take = Math.min(12, r.amount);
                     r.amount -= take; u.carry = take; u.carryType = r.type;
-                    if (r.amount <= 0) map[Math.floor(u.ty)][Math.floor(u.tx)].resource = null;
+                    if (r.amount <= 0) {
+                        map[Math.floor(u.tz)][Math.floor(u.tx)].resource = null;
+                    }
                     u.state = 'returning';
                     const tc = game.buildings.find(b => b.type === 'towncenter' && b.owner === 'player' && b.progress >= 1);
-                    if (tc) { u.tx = tc.x; u.ty = tc.y; }
+                    if (tc) { u.tx = tc.x; u.tz = tc.z; }
                 } else u.state = 'idle';
             }
         } else if (u.state === 'returning') {
             const tc = game.buildings.find(b => b.type === 'towncenter' && b.owner === 'player' && b.progress >= 1);
             if (!tc) continue;
-            if (Math.hypot(tc.x - u.x, tc.y - u.y) < 1.3) {
+            if (Math.hypot(tc.x - u.x, tc.z - u.z) < 1.5) {
                 const mapRes = { berry: 'food', wood: 'wood', gold: 'gold', stone: 'stone', iron: 'iron' };
                 if (mapRes[u.carryType]) game.resources[mapRes[u.carryType]] += u.carry;
                 u.carry = 0; u.carryType = null; u.state = 'idle';
@@ -517,331 +781,418 @@ function update(dt) {
         }
     }
 
-    // Movimiento
+    // Movimiento + animación
     for (const u of game.units) {
-        const dx = u.tx - u.x, dy = u.ty - u.y;
-        const dist = Math.hypot(dx, dy);
-        if (dist > 0.08 && ['toResource','returning','moving','toBuild'].includes(u.state)) {
-            const spd = u.speed * (dt / 1000) * 2.2;
+        const dx = u.tx - u.x, dz = u.tz - u.z;
+        const dist = Math.hypot(dx, dz);
+        const moving = dist > 0.1 && ['toResource','returning','moving','toBuild'].includes(u.state);
+        if (moving) {
+            const spd = u.speed * (dt / 1000);
             u.x += (dx / dist) * Math.min(spd, dist);
-            u.y += (dy / dist) * Math.min(spd, dist);
-            if (dist < 0.12) { u.x = u.tx; u.y = u.ty; }
+            u.z += (dz / dist) * Math.min(spd, dist);
+            u.facing = Math.atan2(dx, dz);
+            u.walkPhase += dt * 0.012;
+            if (dist < 0.14) { u.x = u.tx; u.z = u.tz; }
+            if (Math.random() < 0.04) spawnParticle3D(u.x, getHeightAt(u.x, u.z) + 0.08, u.z, 'dust');
+        }
+        const h = getHeightAt(u.x, u.z);
+        u.mesh.position.set(u.x - HALF, h, u.z - HALF);
+        // Rotación suave
+        let diff = u.facing - u.mesh.rotation.y;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        u.mesh.rotation.y += diff * Math.min(1, dt * 0.012);
+
+        // Animación de piernas / balanceo
+        const swing = moving ? Math.sin(u.walkPhase * 2) * 0.5 : 0;
+        if (u.mesh.userData.legL) {
+            u.mesh.userData.legL.rotation.x = swing;
+            u.mesh.userData.legR.rotation.x = -swing;
+        }
+        if (u.mesh.userData.legs) {
+            u.mesh.userData.legs.forEach((leg, i) => { leg.rotation.x = Math.sin(u.walkPhase * 2 + (i % 2 ? Math.PI : 0)) * 0.45; });
+        }
+        // Herramienta de aldeano
+        if (u.type === 'villager' && u.mesh.userData.tool) {
+            const working = !moving && (u.state === 'toResource' || u.state === 'building');
+            if (working) u.mesh.userData.tool.rotation.x = Math.sin(now * 0.008) * 0.8 - 0.4;
+            else u.mesh.userData.tool.rotation.x = 0.2;
+        }
+        // Mochila visible
+        if (u.type === 'villager' && u.mesh.userData.pack) {
+            u.mesh.userData.pack.visible = u.carry > 0;
+            if (u.carry > 0) {
+                const col = u.carryType === 'wood' ? '#8b5a2b' : u.carryType === 'gold' ? '#ffd700' : u.carryType === 'berry' ? '#d02040' : u.carryType === 'stone' ? '#999' : '#8a9aaa';
+                u.mesh.userData.pack.material.color.set(col);
+            }
         }
     }
 
-    // Combate + IA pacífica
+    // Combate
     for (const u of game.units) {
         if (u.type === 'villager' || now < u.cooldown) continue;
-        let enemy = null, bestDist = u.range + 0.5;
+        let enemy = null, bestDist = u.range + 0.6;
         for (const t of [...game.units, ...game.buildings]) {
             if (t.owner === u.owner || t.hp <= 0 || (t.progress !== undefined && t.progress < 1)) continue;
-            const d = Math.hypot(t.x - u.x, t.y - u.y);
+            const d = Math.hypot(t.x - u.x, t.z - u.z);
             if (d < bestDist) { bestDist = d; enemy = t; }
         }
         if (enemy) {
-            enemy.hp -= u.attack; u.cooldown = now + 1100;
-            const p = isoToScreen(enemy.x, enemy.y);
-            spawnParticle(p.x, p.y + TILE_H/2 - 16, 'hit');
+            enemy.hp -= u.attack;
+            u.cooldown = now + 1100;
+            spawnParticle3D(enemy.x, getHeightAt(enemy.x, enemy.z) + 0.8, enemy.z, 'hit');
+            // Animación de ataque
+            if (u.mesh.userData.sword) u.mesh.userData.sword.rotation.z = 0.9;
             if (enemy.hp <= 0) {
                 const idx = game.units.indexOf(enemy);
-                if (idx >= 0) game.units.splice(idx, 1);
-                else { const bi = game.buildings.indexOf(enemy); if (bi >= 0) game.buildings.splice(bi, 1); }
+                if (idx >= 0) {
+                    scene.remove(enemy.mesh);
+                    game.units.splice(idx, 1);
+                } else {
+                    const bi = game.buildings.indexOf(enemy);
+                    if (bi >= 0) {
+                        scene.remove(enemy.mesh);
+                        game.buildings.splice(bi, 1);
+                    }
+                }
             }
-        } else if (u.owner === 'enemy') {
-            const enemyTC = game.buildings.find(b => b.type === 'towncenter' && b.owner === 'enemy');
-            if (enemyTC && Math.hypot(enemyTC.x - u.x, enemyTC.y - u.y) > 4) { u.tx = enemyTC.x + (Math.random() - 0.5) * 4; u.ty = enemyTC.y + (Math.random() - 0.5) * 4; u.state = 'moving'; }
+        } else {
+            if (u.mesh.userData.sword) u.mesh.userData.sword.rotation.z = 0;
+            if (u.owner === 'enemy') {
+                const enemyTC = game.buildings.find(b => b.type === 'towncenter' && b.owner === 'enemy');
+                if (enemyTC && Math.hypot(enemyTC.x - u.x, enemyTC.z - u.z) > 4) {
+                    u.tx = enemyTC.x + (Math.random() - 0.5) * 4;
+                    u.tz = enemyTC.z + (Math.random() - 0.5) * 4;
+                    u.state = 'moving';
+                }
+            }
         }
     }
 
+    // IA pacífica
     game.aiTimer += dt;
-    if (game.aiTimer > 25000) {
+    if (game.aiTimer > 28000) {
         game.aiTimer = 0;
         const enemyTC = game.buildings.find(b => b.type === 'towncenter' && b.owner === 'enemy');
         if (enemyTC && game.units.filter(u => u.owner === 'enemy').length < 6) {
-            if (Math.random() < 0.5) createSoldier(enemyTC.x - 1, enemyTC.y, 'enemy');
-            else createArcher(enemyTC.x - 1, enemyTC.y, 'enemy');
+            if (Math.random() < 0.5) addUnitEntity('soldier', enemyTC.x - 1, enemyTC.z, 'enemy');
+            else addUnitEntity('archer', enemyTC.x - 1, enemyTC.z, 'enemy');
         }
     }
 
+    // Victoria / derrota
     const playerTC = game.buildings.find(b => b.type === 'towncenter' && b.owner === 'player');
     const enemyTC = game.buildings.find(b => b.type === 'towncenter' && b.owner === 'enemy');
-    if (!playerTC) { game.gameOver = true; showEndMessage('💀 DERROTA'); }
-    if (!enemyTC) { game.gameOver = true; showEndMessage('🏆 VICTORIA'); }
+    if (!playerTC) { game.gameOver = true; setStatus('💀 DERROTA - Tu centro urbano ha caído'); }
+    if (!enemyTC) { game.gameOver = true; setStatus('🏆 VICTORIA - Has destruido al enemigo'); }
 
+    // Población
     game.playerPop = game.units.filter(u => u.owner === 'player').length;
     game.maxPop = 15 + game.buildings.filter(b => b.type === 'house' && b.owner === 'player' && b.progress >= 1).length * 5;
     document.getElementById('pop').innerText = `${game.playerPop}/${game.maxPop}`;
     document.getElementById('enemy-count').innerText = game.units.filter(u => u.owner === 'enemy').length;
-}
-
-function showEndMessage(msg) {
-    const div = document.getElementById('status-msg');
-    div.innerHTML = msg; div.style.fontSize = '16px'; div.style.color = '#ffd700'; div.style.fontWeight = 'bold';
-}
-
-// ---------- RENDERIZADO OPTIMIZADO ----------
-function render() {
-    ctx.fillStyle = '#0e1f0e';
-    ctx.fillRect(0, 0, W, H);
-
-    // Dibujar chunks cacheados visibles
-    for (const chunk of game.chunkCache.values()) {
-        const topLeft = isoToScreen(chunk.startX, chunk.startY);
-        const drawX = topLeft.x - chunk.cw / 2;
-        const drawY = topLeft.y - 20;
-        if (drawX + chunk.cw < 0 || drawX > W || drawY + chunk.ch > 0 && drawY > H) continue;
-        ctx.drawImage(chunk.canvas, drawX, drawY);
-    }
-
-    // Animación de agua (solo tiles visibles de agua)
-    const waterTime = performance.now() / 600;
-    for (let y = 0; y < MAP_SIZE; y++) {
-        for (let x = 0; x < MAP_SIZE; x++) {
-            if (map[y][x].terrain !== 'water') continue;
-            const p = isoToScreen(x, y);
-            if (p.x < -TILE_W || p.x > W + TILE_W || p.y < -TILE_H || p.y > H + TILE_H) continue;
-            ctx.fillStyle = 'rgba(180,220,255,0.22)';
-            ctx.fillRect(p.x - 8 + Math.sin(waterTime + x) * 6, p.y + TILE_H / 2 - 2, 10, 2);
-        }
-    }
 
     // Fantasma de colocación
+    if (game.placing && ghostTile) {
+        tileHighlight.visible = true;
+        const valid = canPlace(ghostTile.x, ghostTile.z);
+        tileHighlight.position.set(ghostTile.x - HALF, getHeightAt(ghostTile.x, ghostTile.z) + 0.14, ghostTile.z - HALF);
+        tileHighlightMat.color.set(valid ? '#40ff60' : '#ff4040');
+        if (ghostMesh) ghostMesh.position.set(ghostTile.x - HALF, getHeightAt(ghostTile.x, ghostTile.z), ghostTile.z - HALF);
+    } else {
+        tileHighlight.visible = false;
+    }
+
+    updateParticles3D(dt);
+}
+
+function setStatus(msg) {
+    const el = document.getElementById('status-msg');
+    el.innerText = msg;
+}
+
+// ---------- RAYCAST AL TERRENO ----------
+function raycastGround(clientX, clientY) {
+    game.mouse.x = (clientX / window.innerWidth) * 2 - 1;
+    game.mouse.y = -(clientY / window.innerHeight) * 2 + 1;
+    game.raycaster.setFromCamera(game.mouse, camera);
+    const target = new THREE.Vector3();
+    const hit = game.raycaster.ray.intersectPlane(game.groundPlane, target);
+    if (!hit) return null;
+    // Convertir a coordenadas de mapa
+    const mx = target.x + HALF;
+    const mz = target.z + HALF;
+    return { x: Math.round(mx), z: Math.round(mz), fx: mx, fz: mz };
+}
+
+// ---------- SELECCIÓN ----------
+function pickEntity(clientX, clientY) {
+    game.mouse.x = (clientX / window.innerWidth) * 2 - 1;
+    game.mouse.y = -(clientY / window.innerHeight) * 2 + 1;
+    game.raycaster.setFromCamera(game.mouse, camera);
+    const all = [...game.units.map(u => u.mesh), ...game.buildings.map(b => b.mesh)];
+    const hits = game.raycaster.intersectObjects(all, true);
+    if (hits.length === 0) return null;
+    let obj = hits[0].object;
+    while (obj && !game.units.some(u => u.mesh === obj) && !game.buildings.some(b => b.mesh === obj)) {
+        obj = obj.parent;
+    }
+    if (!obj) return null;
+    return game.units.find(u => u.mesh === obj) || game.buildings.find(b => b.mesh === obj);
+}
+
+// ---------- EVENTOS DE RATÓN ----------
+const raycasterBox = new THREE.Raycaster();
+
+canvas.addEventListener('mousemove', (e) => {
+    const g = raycastGround(e.clientX, e.clientY);
+    if (g) ghostTile = { x: g.x, z: g.z };
+
+    // Bordes de pantalla para mover cámara
+    const edge = 16;
+    const dx = e.clientX, dy = e.clientY;
+    const bw = window.innerWidth, bh = window.innerHeight;
+    const camStep = 0.25;
+    const ca = camState.angle;
+    if (dx < edge) { camState.target.x -= Math.cos(ca) * camStep; camState.target.z += Math.sin(ca) * camStep; }
+    if (dx > bw - edge) { camState.target.x += Math.cos(ca) * camStep; camState.target.z -= Math.sin(ca) * camStep; }
+    if (dy < edge + 44 && dy > 44) { camState.target.x -= Math.sin(ca) * camStep; camState.target.z -= Math.cos(ca) * camStep; }
+    if (dy > bh - edge) { camState.target.x += Math.sin(ca) * camStep; camState.target.z += Math.cos(ca) * camStep; }
+
+    // Actualizar caja de selección visual
+    if (game.isSelecting && game.pointerDown) {
+        drawSelectionBox(e.clientX, e.clientY);
+    }
+});
+
+canvas.addEventListener('mousedown', (e) => {
+    if (e.button === 1) {
+        e.preventDefault();
+        game.isPanning = true;
+        game.panPrev = { x: e.clientX, y: e.clientY };
+        return;
+    }
+    if (e.button === 0) {
+        if (game.placing) {
+            confirmPlacement();
+            return;
+        }
+        game.pointerDown = { x: e.clientX, y: e.clientY };
+        game.isSelecting = true;
+    }
+});
+
+window.addEventListener('mouseup', (e) => {
+    if (e.button === 1) { game.isPanning = false; return; }
+    if (e.button !== 0) return;
+    if (!game.pointerDown) return;
+    const dx = Math.abs(e.clientX - game.pointerDown.x);
+    const dy = Math.abs(e.clientY - game.pointerDown.y);
+
+    if (dx < 6 && dy < 6) {
+        // Clic simple: seleccionar
+        const ent = pickEntity(e.clientX, e.clientY);
+        for (const u of game.units) u.selected = false;
+        for (const b of game.buildings) b.selected = false;
+        game.selected = ent ? [ent] : [];
+        if (ent) {
+            ent.selected = true;
+            showInfo(ent);
+        } else {
+            document.getElementById('selection-info').innerText = 'Nada seleccionado';
+        }
+    } else {
+        // Caja de selección
+        const x1 = Math.min(game.pointerDown.x, e.clientX), x2 = Math.max(game.pointerDown.x, e.clientX);
+        const y1 = Math.min(game.pointerDown.y, e.clientY), y2 = Math.max(game.pointerDown.y, e.clientY);
+        for (const u of game.units) u.selected = false;
+        for (const b of game.buildings) b.selected = false;
+        game.selected = [];
+        for (const u of game.units) {
+            if (u.owner !== 'player') continue;
+            const v = u.mesh.position.clone().project(camera);
+            const sx = (v.x * 0.5 + 0.5) * window.innerWidth;
+            const sy = (-v.y * 0.5 + 0.5) * window.innerHeight;
+            if (sx >= x1 && sx <= x2 && sy >= y1 && sy <= y2) {
+                u.selected = true;
+                game.selected.push(u);
+            }
+        }
+        document.getElementById('selection-info').innerHTML = game.selected.length > 0
+            ? `✅ <b>${game.selected.length}</b> unidades seleccionadas`
+            : 'Nada seleccionado';
+    }
+    removeSelectionBox();
+    game.pointerDown = null;
+    game.isSelecting = false;
+});
+
+canvas.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
     if (game.placing) {
-        const iso = screenToIso(game.mouseScreen.x, game.mouseScreen.y);
-        if (iso.x >= 0 && iso.x < MAP_SIZE && iso.y >= 0 && iso.y < MAP_SIZE) {
-            const p = isoToScreen(iso.x, iso.y);
-            const sy = p.y + TILE_H / 2;
-            const valid = canPlace(iso.x, iso.y);
-            ctx.globalAlpha = 0.65;
-            drawBuilding({ type: game.placing, owner: 'player', hp: 100, maxHp: 100, progress: 1 }, p.x, sy);
-            ctx.globalAlpha = 1;
-            ctx.strokeStyle = valid ? '#4f4' : '#f44'; ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.moveTo(p.x, p.y); ctx.lineTo(p.x + TILE_W/2, p.y + TILE_H/2);
-            ctx.lineTo(p.x, p.y + TILE_H); ctx.lineTo(p.x - TILE_W/2, p.y + TILE_H/2);
-            ctx.closePath(); ctx.stroke(); ctx.lineWidth = 1;
+        cancelPlacement();
+        return;
+    }
+    const g = raycastGround(e.clientX, e.clientY);
+    if (!g) return;
+
+    // Buscar enemigo cerca
+    let targetEnemy = null, bestDist = 1.8;
+    for (const t of [...game.units, ...game.buildings]) {
+        if (t.owner === 'enemy') {
+            const d = Math.hypot(t.x - g.fx, t.z - g.fz);
+            if (d < bestDist) { bestDist = d; targetEnemy = t; }
         }
     }
+    const res = map[Math.max(0, Math.min(MAP_SIZE - 1, g.z))]?.[Math.max(0, Math.min(MAP_SIZE - 1, g.x))]?.resource;
+    const buildingHere = game.buildings.find(b => b.owner === 'player' && b.progress < 1 && Math.hypot(b.x - g.fx, b.z - g.fz) < 1.2);
 
-    // Entidades ordenadas y con culling
-    const visible = [];
-    for (const e of game.buildings) {
-        const p = isoToScreen(e.x, e.y);
-        if (p.x > -120 && p.x < W + 120 && p.y > -120 && p.y < H + 120) visible.push(e);
-    }
     for (const u of game.units) {
-        const p = isoToScreen(u.x, u.y);
-        if (p.x > -80 && p.x < W + 80 && p.y > -80 && p.y < H + 80) visible.push(u);
-    }
-    visible.sort((a, b) => (a.x + a.y) - (b.x + b.y));
-
-    for (const e of visible) {
-        const p = isoToScreen(e.x, e.y);
-        const sy = p.y + TILE_H / 2;
-        if (['towncenter','house','farm','barracks','tower','wall','market','smith'].includes(e.type)) drawBuilding(e, p.x, sy);
-        else drawUnit(e, p.x, sy);
-        if (e.selected) {
-            ctx.strokeStyle = '#4f4'; ctx.lineWidth = 2;
-            ctx.beginPath(); ctx.ellipse(p.x, sy, 24, 12, 0, 0, Math.PI * 2); ctx.stroke();
-            ctx.lineWidth = 1;
+        if (!u.selected || u.owner !== 'player') continue;
+        if (targetEnemy) {
+            u.tx = targetEnemy.x; u.tz = targetEnemy.z;
+            if (u.type !== 'villager') u.state = 'moving';
+        } else if (buildingHere && u.type === 'villager') {
+            u.tx = buildingHere.x; u.tz = buildingHere.z; u.state = 'toBuild';
+        } else if (res && u.type === 'villager') {
+            u.tx = g.x; u.tz = g.z; u.state = 'toResource';
+        } else {
+            u.tx = g.fx + (Math.random() - 0.5) * 0.8;
+            u.tz = g.fz + (Math.random() - 0.5) * 0.8;
+            u.state = 'moving';
         }
     }
+    // Marcador 3D
+    moveMarker.visible = true;
+    moveMarker.position.set(g.fx - HALF, getHeightAt(g.fx, g.fz) + 0.15, g.fz - HALF);
+    moveMarker.scale.setScalar(1);
+    moveMarker.material.opacity = 0.8;
+    markerLife = 1;
+});
 
-    drawParticles();
+canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    camState.zoom = Math.max(0.55, Math.min(2.4, camState.zoom - e.deltaY * 0.0012));
+    updateCamera();
+}, { passive: false });
 
-    if (game.isDragging && game.dragStart && game.dragEnd) {
-        ctx.strokeStyle = '#4f4'; ctx.lineWidth = 1; ctx.setLineDash([4, 4]);
-        ctx.strokeRect(game.dragStart.x, game.dragStart.y, game.dragEnd.x - game.dragStart.x, game.dragEnd.y - game.dragStart.y);
-        ctx.setLineDash([]);
+// Panning con botón central
+window.addEventListener('mousemove', (e) => {
+    if (game.isPanning && game.panPrev) {
+        const dx = (e.clientX - game.panPrev.x) * 0.03;
+        const dy = (e.clientY - game.panPrev.y) * 0.03;
+        const ca = camState.angle;
+        camState.target.x -= (dx * Math.cos(ca) - dy * Math.sin(ca));
+        camState.target.z -= (dx * Math.sin(ca) + dy * Math.cos(ca));
+        camState.target.x = Math.max(-HALF + 4, Math.min(HALF - 4, camState.target.x));
+        camState.target.z = Math.max(-HALF + 4, Math.min(HALF - 4, camState.target.z));
+        game.panPrev = { x: e.clientX, y: e.clientY };
+        updateCamera();
     }
+});
 
-    drawMinimap();
-    requestAnimationFrame(render);
+// ---------- CAJA DE SELECCIÓN VISUAL ----------
+let selBox = null;
+function drawSelectionBox(x2, y2) {
+    if (!selBox) {
+        selBox = document.createElement('div');
+        selBox.style.position = 'fixed';
+        selBox.style.border = '2px dashed #40ff60';
+        selBox.style.background = 'rgba(64,255,96,0.08)';
+        selBox.style.pointerEvents = 'none';
+        selBox.style.zIndex = '20';
+        document.body.appendChild(selBox);
+    }
+    const x1 = Math.min(game.pointerDown.x, x2), y1 = Math.min(game.pointerDown.y, y2);
+    const w = Math.abs(x2 - game.pointerDown.x), h = Math.abs(y2 - game.pointerDown.y);
+    selBox.style.left = x1 + 'px'; selBox.style.top = y1 + 'px';
+    selBox.style.width = w + 'px'; selBox.style.height = h + 'px';
+    selBox.style.display = 'block';
+}
+function removeSelectionBox() {
+    if (selBox) selBox.style.display = 'none';
 }
 
-function drawMinimap() {
-    const mw = 200, mh = 200, mx = W - mw - 14, my = 62;
-    ctx.fillStyle = 'rgba(20,12,4,0.9)'; ctx.fillRect(mx - 6, my - 6, mw + 12, mh + 12);
-    ctx.strokeStyle = '#9c7a44'; ctx.lineWidth = 3; ctx.strokeRect(mx - 6, my - 6, mw + 12, mh + 12); ctx.lineWidth = 1;
-    ctx.fillStyle = 'rgba(0,0,0,0.8)'; ctx.fillRect(mx, my, mw, mh);
-    const scale = mw / MAP_SIZE;
+// ---------- TECLADO ----------
+window.addEventListener('keydown', e => {
+    game.keys[e.key] = true;
+    if (e.key === 'Escape') { cancelPlacement(); }
+    if (e.key === 'q' || e.key === 'Q') rotateCamera(1);
+    if (e.key === 'e' || e.key === 'E') rotateCamera(-1);
+});
+window.addEventListener('keyup', e => { game.keys[e.key] = false; });
 
-    for (let y = 0; y < MAP_SIZE; y++) for (let x = 0; x < MAP_SIZE; x++) {
-        const t = map[y][x];
-        if (t.terrain === 'water') ctx.fillStyle = '#1a4a7a';
-        else if (t.terrain === 'bridge') ctx.fillStyle = '#8b6b3d';
-        else if (t.terrain === 'path' || t.terrain === 'dirt') ctx.fillStyle = '#5a4a2e';
-        else ctx.fillStyle = '#2f5228';
-        ctx.fillRect(mx + x * scale, my + y * scale, scale + 0.5, scale + 0.5);
-        const r = t.resource;
-        if (r && r.amount > 0) {
-            ctx.fillStyle = r.type === 'wood' ? '#1e5a1e' : r.type === 'gold' ? '#ffd700' : r.type === 'iron' ? '#8a9aaa' : r.type === 'berry' ? '#d02040' : '#aaa';
-            ctx.fillRect(mx + x * scale, my + y * scale, scale, scale);
-        }
-    }
-    for (const b of game.buildings) {
-        ctx.fillStyle = b.owner === 'enemy' ? '#f00' : '#ffd700';
-        ctx.fillRect(mx + b.x * scale - 1, my + b.y * scale - 1, scale + 2, scale + 2);
-    }
-    for (const u of game.units) {
-        ctx.fillStyle = u.owner === 'enemy' ? '#ff5555' : '#00ff44';
-        ctx.fillRect(mx + u.x * scale, my + u.y * scale, 2.5, 2.5);
-    }
-    const cCenter = screenToIso(W / 2, H / 2);
-    ctx.strokeStyle = '#fff';
-    ctx.strokeRect(mx + (cCenter.x - 8) * scale, my + (cCenter.y - 8) * scale, 16 * scale, 16 * scale);
-}
-
-// ---------- VALIDACIÓN Y COLOCACIÓN ----------
-function canPlace(x, y) {
-    if (x < 0 || x >= MAP_SIZE || y < 0 || y >= MAP_SIZE) return false;
-    const t = map[y][x];
+// ---------- COLOCACIÓN ----------
+function canPlace(x, z) {
+    if (x < 0 || x >= MAP_SIZE || z < 0 || z >= MAP_SIZE) return false;
+    const t = map[z][x];
     if (t.terrain === 'water' || t.resource) return false;
-    if (game.buildings.some(b => b.x === x && b.y === y)) return false;
+    if (game.buildings.some(b => Math.round(b.x) === x && Math.round(b.z) === z)) return false;
     const tc = game.buildings.find(b => b.type === 'towncenter' && b.owner === 'player');
-    if (tc && Math.hypot(tc.x - x, tc.y - y) > 10) return false;
+    if (tc && Math.hypot(tc.x - x, tc.z - z) > 12) return false;
     return true;
 }
 
-window.startPlacement = function(type) {
-    const costs = { house: { wood: 50 }, farm: { wood: 60 }, barracks: { wood: 150 }, tower: { stone: 100 }, wall: { stone: 20 }, market: { wood: 120, gold: 50 }, smith: { wood: 100, iron: 80 } };
-    const cost = costs[type];
-    for (const k in cost) if (game.resources[k] < cost[k]) { document.getElementById('status-msg').innerText = `❌ Faltan recursos: ${k}`; return; }
+function startPlacementInternal(type) {
+    const cost = COSTS[type];
+    for (const k in cost) if (game.resources[k] < cost[k]) {
+        setStatus(`❌ Faltan recursos: ${k}`);
+        return;
+    }
     game.placing = type;
-    document.getElementById('status-msg').innerText = '🖱️ Clic izquierdo para colocar. Clic derecho cancela.';
-};
-
-function confirmPlacement() {
-    if (!game.placing) return;
-    const iso = screenToIso(game.mouseScreen.x, game.mouseScreen.y);
-    if (!canPlace(iso.x, iso.y)) { document.getElementById('status-msg').innerText = '❌ No se puede construir aquí'; return; }
-    const costs = { house: { wood: 50 }, farm: { wood: 60 }, barracks: { wood: 150 }, tower: { stone: 100 }, wall: { stone: 20 }, market: { wood: 120, gold: 50 }, smith: { wood: 100, iron: 80 } };
-    for (const k in costs[game.placing]) game.resources[k] -= costs[game.placing][k];
-    createBuilding(game.placing, iso.x, iso.y, 'player', false);
-    game.placing = null; updateUI();
-    document.getElementById('status-msg').innerText = '🔨 Edificio en construcción.';
+    if (ghostMesh) { scene.remove(ghostMesh); ghostMesh = null; }
+    ghostMesh = buildBuildingMesh(type, 'player');
+    ghostMesh.traverse(o => { if (o.isMesh) { o.castShadow = false; o.material = o.material.clone(); o.material.transparent = true; o.material.opacity = 0.65; } });
+    scene.add(ghostMesh);
+    setStatus('🖱️ Clic izquierdo para colocar. Clic derecho o Esc para cancelar.');
 }
 
-// ---------- EVENTOS ----------
-window.addEventListener('keydown', e => { game.keys[e.key] = true; if (e.key === 'Escape') { game.placing = null; document.getElementById('status-msg').innerText = ''; } });
-window.addEventListener('keyup', e => { game.keys[e.key] = false; });
+function cancelPlacement() {
+    game.placing = null;
+    if (ghostMesh) { scene.remove(ghostMesh); ghostMesh = null; }
+    tileHighlight.visible = false;
+    setStatus('');
+}
 
-canvas.addEventListener('mousemove', e => {
-    const rect = canvas.getBoundingClientRect();
-    game.mouseScreen.x = e.clientX - rect.left; game.mouseScreen.y = e.clientY - rect.top;
-    if (game.isDragging) game.dragEnd = { x: game.mouseScreen.x, y: game.mouseScreen.y };
-    if (game.isPanning && game.panStart) {
-        game.camera.x = game.panStart.camX + (game.mouseScreen.x - game.panStart.x);
-        game.camera.y = game.panStart.camY + (game.mouseScreen.y - game.panStart.y);
-    }
-});
-
-canvas.addEventListener('mousedown', e => {
-    const rect = canvas.getBoundingClientRect();
-    const sx = e.clientX - rect.left, sy = e.clientY - rect.top;
-    if (e.button === 1) { e.preventDefault(); game.isPanning = true; game.panStart = { x: sx, y: sy, camX: game.camera.x, camY: game.camera.y }; canvas.style.cursor = 'grabbing'; return; }
-    if (e.button === 0) {
-        if (game.placing) { confirmPlacement(); return; }
-        game.dragStart = { x: sx, y: sy }; game.dragEnd = { x: sx, y: sy }; game.isDragging = true;
-    }
-});
-
-canvas.addEventListener('mouseup', e => {
-    if (e.button === 1) { game.isPanning = false; game.panStart = null; canvas.style.cursor = 'crosshair'; return; }
-    if (e.button !== 0) return;
-    const rect = canvas.getBoundingClientRect();
-    const sx = e.clientX - rect.left, sy = e.clientY - rect.top;
-    if (game.isDragging && game.dragStart) {
-        const dx = Math.abs(sx - game.dragStart.x), dy = Math.abs(sy - game.dragStart.y);
-        if (dx < 6 && dy < 6) {
-            let closest = null, minDist = 42;
-            for (const ent of [...game.units, ...game.buildings]) {
-                const p = isoToScreen(ent.x, ent.y); const ey = p.y + TILE_H / 2;
-                const d = Math.hypot(sx - p.x, sy - (ey - 15));
-                if (d < minDist) { minDist = d; closest = ent; }
-            }
-            for (const u of game.units) u.selected = false;
-            for (const b of game.buildings) b.selected = false;
-            game.selected = closest ? [closest] : [];
-            if (closest) { closest.selected = true; showInfo(closest); }
-            else document.getElementById('selection-info').innerText = 'Nada seleccionado';
-        } else {
-            const x1 = Math.min(game.dragStart.x, sx), x2 = Math.max(game.dragStart.x, sx);
-            const y1 = Math.min(game.dragStart.y, sy), y2 = Math.max(game.dragStart.y, sy);
-            for (const u of game.units) u.selected = false;
-            for (const b of game.buildings) b.selected = false;
-            game.selected = [];
-            for (const u of game.units) {
-                if (u.owner !== 'player') continue;
-                const p = isoToScreen(u.x, u.y); const ey = p.y + TILE_H / 2;
-                if (p.x >= x1 && p.x <= x2 && ey >= y1 && ey <= y2) { u.selected = true; game.selected.push(u); }
-            }
-            document.getElementById('selection-info').innerHTML = game.selected.length > 0 ? `✅ <b>${game.selected.length}</b> unidades seleccionadas` : 'Nada seleccionado';
-        }
-        game.isDragging = false; game.dragStart = null; game.dragEnd = null;
-    }
-});
-
-canvas.addEventListener('contextmenu', e => {
-    e.preventDefault();
-    if (game.placing) { game.placing = null; document.getElementById('status-msg').innerText = ''; return; }
-    const rect = canvas.getBoundingClientRect();
-    const iso = screenToIso(e.clientX - rect.left, e.clientY - rect.top);
-    if (iso.x < 0 || iso.x >= MAP_SIZE || iso.y < 0 || iso.y >= MAP_SIZE) return;
-
-    let targetEnemy = null, minDist = 1.8;
-    for (const t of [...game.units, ...game.buildings]) {
-        if (t.owner === 'enemy' && Math.hypot(t.x - iso.x, t.y - iso.y) < minDist) { minDist = Math.hypot(t.x - iso.x, t.y - iso.y); targetEnemy = t; }
-    }
-    const res = map[iso.y][iso.x].resource;
-    const buildingHere = game.buildings.find(b => b.owner === 'player' && b.progress < 1 && b.x === iso.x && b.y === iso.y);
-    for (const u of game.units) {
-        if (!u.selected || u.owner !== 'player') continue;
-        if (targetEnemy) { u.tx = targetEnemy.x; u.ty = targetEnemy.y; if (u.type !== 'villager') u.state = 'moving'; }
-        else if (buildingHere && u.type === 'villager') { u.tx = buildingHere.x; u.ty = buildingHere.y; u.state = 'toBuild'; }
-        else if (res && u.type === 'villager') { u.tx = iso.x; u.ty = iso.y; u.state = 'toResource'; }
-        else { u.tx = iso.x + (Math.random() - 0.5) * 0.6; u.ty = iso.y + (Math.random() - 0.5) * 0.6; u.state = 'moving'; }
-    }
-});
-
-window.switchTab = function(tab, ev) {
-    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
-    document.querySelectorAll('.menu-content').forEach(m => m.classList.remove('active'));
-    if (ev && ev.target) ev.target.classList.add('active');
-    document.getElementById(tab + '-menu').classList.add('active');
-};
-
-window.upgradeAge = function() {
-    if (game.age >= 2) { document.getElementById('status-msg').innerText = '🏰 Ya estás en la Edad Imperial'; return; }
-    const cost = AGE_COSTS[game.age];
-    for (const k in cost) if (game.resources[k] < cost[k]) { document.getElementById('status-msg').innerText = '❌ Recursos insuficientes'; return; }
+function confirmPlacement() {
+    if (!game.placing || !ghostTile) return;
+    const { x, z } = ghostTile;
+    if (!canPlace(x, z)) { setStatus('❌ No se puede construir aquí'); return; }
+    const cost = COSTS[game.placing];
     for (const k in cost) game.resources[k] -= cost[k];
-    game.age++;
-    document.getElementById('age-name').innerText = AGE_NAMES[game.age];
-    document.getElementById('age-cost').innerText = game.age === 1 ? '400🍖 200🪙 100⛓️' : 'MÁXIMO';
-    updateUI(); document.getElementById('status-msg').innerText = `🏰 ¡Avanzas a ${AGE_NAMES[game.age]}!`;
-};
-
-window.upgradeTech = function(type) {
-    if (type === 'attack') {
-        if (game.resources.gold < 100 || game.resources.iron < 50) return;
-        game.resources.gold -= 100; game.resources.iron -= 50; game.attackBonus += 2;
-        for (const u of game.units) if (u.owner === 'player' && u.attack) u.attack += 2;
-        document.getElementById('status-msg').innerText = '⚔️ Ataque +2';
-    } else if (type === 'defense') {
-        if (game.resources.stone < 100 || game.resources.iron < 50) return;
-        game.resources.stone -= 100; game.resources.iron -= 50; game.defenseBonus += 2;
-        for (const u of game.units) if (u.owner === 'player') { u.maxHp += 2; u.hp += 2; }
-        document.getElementById('status-msg').innerText = '🛡️ Defensa +2';
-    }
+    addBuildingEntity(game.placing, x, z, 'player', false);
     updateUI();
+    setStatus('🔨 Edificio en construcción. ¡Tus aldeanos irán a trabajar!');
+    cancelPlacement();
+}
+
+// ---------- CONTROLES DE CÁMARA UI ----------
+window.rotateCamera = function(dir) {
+    camState.angle += dir * Math.PI / 2;
+    updateCamera();
+};
+window.resetCamera = function() {
+    camState.target.set(0, 0.5, 0);
+    camState.zoom = 1;
+    camState.angle = Math.PI / 4;
+    updateCamera();
 };
 
+// ---------- UI FUNCTIONS ----------
 function showInfo(ent) {
     const info = document.getElementById('selection-info');
     const ownerLabel = ent.owner === 'enemy' ? '👹 Enemigo' : '🟢 Tuyo';
-    if (ent.progress !== undefined && ent.progress < 1) { info.innerHTML = `🚧 <b>En construcción</b> (${Math.floor(ent.progress * 100)}%)<br>HP: ${ent.hp}/${ent.maxHp}`; return; }
-    info.innerHTML = `🏗️ <b>${ent.type}</b> (${ownerLabel})<br>HP: ${ent.hp}/${ent.maxHp}${ent.attack ? ' · ATK ' + ent.attack : ''}`;
+    if (ent.progress !== undefined && ent.progress < 1) {
+        info.innerHTML = `🚧 <b>En construcción</b> (${Math.floor(ent.progress * 100)}%)<br>HP: ${ent.hp}/${ent.maxHp}`;
+        return;
+    }
+    const names = {
+        villager: '👷 Aldeano', soldier: '🗡️ Espadachín', archer: '🏹 Arquero', knight: '🐎 Caballero',
+        towncenter: '🏛️ Centro Urbano', house: '🏠 Casa', farm: '🌾 Granja', lumber: '🪓 Aserradero',
+        mine: '⛏️ Mina', barracks: '⚔️ Cuartel', tower: '🗼 Torre', wall: '🧱 Muralla',
+        market: '🏪 Mercado', smith: '🔨 Herrería'
+    };
+    info.innerHTML = `${names[ent.type] || ent.type} (${ownerLabel})<br>HP: ${ent.hp}/${ent.maxHp}${ent.attack ? ' · ATK ' + ent.attack : ''}`;
 }
 
 function updateUI() {
@@ -852,27 +1203,82 @@ function updateUI() {
     document.getElementById('iron').innerText = Math.floor(game.resources.iron);
 }
 
+window.switchTab = function(tab, ev) {
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('.menu-content').forEach(m => m.classList.remove('active'));
+    if (ev && ev.target) ev.target.classList.add('active');
+    document.getElementById(tab + '-menu').classList.add('active');
+};
+
+window.startPlacement = function(type) { startPlacementInternal(type); };
+
 window.train = function(type) {
     const tc = game.buildings.find(b => b.type === 'towncenter' && b.owner === 'player' && b.progress >= 1);
     if (!tc) return;
-    if (game.playerPop >= game.maxPop) { document.getElementById('status-msg').innerText = '⚠️ Población máxima.'; return; }
-    if (type === 'villager') { if (game.resources.food < 50) return; game.resources.food -= 50; createVillager(tc.x + (Math.random() - 0.5), tc.y + 1, 'player'); }
-    else if (type === 'soldier') { if (game.resources.food < 60 || game.resources.gold < 20) return; game.resources.food -= 60; game.resources.gold -= 20; createSoldier(tc.x + (Math.random() - 0.5), tc.y + 1, 'player'); }
-    else if (type === 'archer') { if (game.resources.wood < 40 || game.resources.gold < 30) return; game.resources.wood -= 40; game.resources.gold -= 30; createArcher(tc.x + (Math.random() - 0.5), tc.y + 1, 'player'); }
-    else if (type === 'knight') {
-        if (game.age < 1) { document.getElementById('status-msg').innerText = '🐎 Necesitas Edad Feudal'; return; }
+    if (game.playerPop >= game.maxPop) { setStatus('⚠️ Población máxima. Construye casas.'); return; }
+    if (type === 'villager') {
+        if (game.resources.food < 50) return;
+        game.resources.food -= 50;
+        addUnitEntity('villager', tc.x + (Math.random() - 0.5) * 1.2, tc.z + 1.6, 'player');
+    } else if (type === 'soldier') {
+        if (game.resources.food < 60 || game.resources.gold < 20) return;
+        game.resources.food -= 60; game.resources.gold -= 20;
+        addUnitEntity('soldier', tc.x + (Math.random() - 0.5) * 1.2, tc.z + 1.6, 'player');
+    } else if (type === 'archer') {
+        if (game.resources.wood < 40 || game.resources.gold < 30) return;
+        game.resources.wood -= 40; game.resources.gold -= 30;
+        addUnitEntity('archer', tc.x + (Math.random() - 0.5) * 1.2, tc.z + 1.6, 'player');
+    } else if (type === 'knight') {
+        if (game.age < 1) { setStatus('🐎 Necesitas Edad Feudal para Caballeros.'); return; }
         if (game.resources.food < 80 || game.resources.gold < 40 || game.resources.iron < 20) return;
-        game.resources.food -= 80; game.resources.gold -= 40; game.resources.iron -= 20; createKnight(tc.x + (Math.random() - 0.5), tc.y + 1, 'player');
+        game.resources.food -= 80; game.resources.gold -= 40; game.resources.iron -= 20;
+        addUnitEntity('knight', tc.x + (Math.random() - 0.5) * 1.2, tc.z + 1.6, 'player');
     }
     updateUI();
 };
 
+window.upgradeAge = function() {
+    if (game.age >= 2) { setStatus('🏰 Ya estás en la Edad Imperial.'); return; }
+    const cost = AGE_COSTS[game.age];
+    for (const k in cost) if (game.resources[k] < cost[k]) { setStatus('❌ Recursos insuficientes.'); return; }
+    for (const k in cost) game.resources[k] -= cost[k];
+    game.age++;
+    document.getElementById('age-name').innerText = AGE_NAMES[game.age];
+    document.getElementById('age-cost').innerText = game.age === 1 ? '400🍖 200🪙 100⛓️' : 'MÁXIMO';
+    updateUI();
+    setStatus(`🏰 ¡Avanzas a ${AGE_NAMES[game.age]}!`);
+};
+
+window.upgradeTech = function(type) {
+    if (type === 'attack') {
+        if (game.resources.gold < 100 || game.resources.iron < 50) return;
+        game.resources.gold -= 100; game.resources.iron -= 50; game.attackBonus += 2;
+        for (const u of game.units) if (u.owner === 'player' && u.attack) u.attack += 2;
+        setStatus('⚔️ Ataque +2');
+    } else if (type === 'defense') {
+        if (game.resources.stone < 100 || game.resources.iron < 50) return;
+        game.resources.stone -= 100; game.resources.iron -= 50; game.defenseBonus += 2;
+        for (const u of game.units) if (u.owner === 'player') { u.maxHp += 2; u.hp += 2; }
+        setStatus('🛡️ Defensa +2');
+    }
+    updateUI();
+};
+
+// ---------- RESIZE ----------
+window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// ---------- BUCLE PRINCIPAL ----------
 let lastT = performance.now();
-function loop(t) {
+function animate(t) {
     const dt = Math.min(t - lastT, 50);
     lastT = t;
     update(dt);
-    render();
+    renderer.render(scene, camera);
+    requestAnimationFrame(animate);
 }
-render();
-requestAnimationFrame(loop);
+updateUI();
+requestAnimationFrame(animate);
