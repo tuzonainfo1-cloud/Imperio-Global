@@ -3,8 +3,15 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Imperio Global - Fase 6 (Optimizado)</title>
+    <title>Imperio Global - Fase 7 (3D Three.js)</title>
     <link rel="stylesheet" href="style.css">
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://unpkg.com/three@0.160.0/build/three.module.js"
+        }
+    }
+    </script>
 </head>
 <body>
     <div id="game-container">
@@ -12,18 +19,24 @@
         <div id="ui">
             <div id="top-bar">
                 <div id="resources">
-                    <div class="res-item"><span class="res-icon">🪵</span><b id="wood">500</b></div>
-                    <div class="res-item"><span class="res-icon">🍖</span><b id="food">500</b></div>
-                    <div class="res-item"><span class="res-icon">🪙</span><b id="gold">250</b></div>
-                    <div class="res-item"><span class="res-icon">🪨</span><b id="stone">250</b></div>
-                    <div class="res-item"><span class="res-icon">⛓️</span><b id="iron">150</b></div>
+                    <div class="res-item"><span class="res-icon">🪵</span><b id="wood">600</b></div>
+                    <div class="res-item"><span class="res-icon">🍖</span><b id="food">600</b></div>
+                    <div class="res-item"><span class="res-icon">🪙</span><b id="gold">300</b></div>
+                    <div class="res-item"><span class="res-icon">🪨</span><b id="stone">300</b></div>
+                    <div class="res-item"><span class="res-icon">⛓️</span><b id="iron">200</b></div>
                     <div class="res-item"><span class="res-icon">👥</span><b id="pop">0/15</b></div>
                 </div>
-                <div id="game-title">⚔️ IMPERIO GLOBAL</div>
+                <div id="game-title">⚔️ IMPERIO GLOBAL 3D</div>
                 <div id="right-info">
                     <div id="age-info">🏰 <b id="age-name">Edad Oscura</b></div>
                     <div id="enemy-info">🕊️ Enemigos: <b id="enemy-count">0</b></div>
                 </div>
+            </div>
+
+            <div id="camera-controls">
+                <button onclick="rotateCamera(1)" title="Rotar cámara">🔄 Rotar</button>
+                <button onclick="resetCamera()" title="Centrar en tu base">🏠 Base</button>
+                <span id="zoom-indicator">Zoom: 1.0x</span>
             </div>
 
             <div id="bottom-panel">
@@ -39,13 +52,15 @@
                         <button class="tab" onclick="switchTab('upgrade', event)">⬆️ Mejoras</button>
                     </div>
                     <div id="build-menu" class="menu-content active">
-                        <button onclick="startPlacement('house')" title="Aumenta población +5"><span>🏠 Casa</span><small>50🪵</small></button>
-                        <button onclick="startPlacement('farm')" title="Genera comida"><span>🌾 Granja</span><small>60🪵</small></button>
-                        <button onclick="startPlacement('barracks')" title="Entrena tropas"><span>⚔️ Cuartel</span><small>150🪵</small></button>
-                        <button onclick="startPlacement('tower')" title="Defensa"><span>🗼 Torre</span><small>100🪨</small></button>
-                        <button onclick="startPlacement('wall')" title="Bloquea el paso"><span>🧱 Muralla</span><small>20🪨</small></button>
-                        <button onclick="startPlacement('market')" title="Intercambio"><span>🏪 Mercado</span><small>120🪵 50🪙</small></button>
-                        <button onclick="startPlacement('smith')" title="Mejora armas"><span>🔨 Herrería</span><small>100🪵 80⛓️</small></button>
+                        <button onclick="startPlacement('house')"><span>🏠 Casa</span><small>50🪵</small></button>
+                        <button onclick="startPlacement('farm')"><span>🌾 Granja</span><small>60🪵</small></button>
+                        <button onclick="startPlacement('lumber')"><span>🪓 Aserradero</span><small>80🪵</small></button>
+                        <button onclick="startPlacement('mine')"><span>⛏️ Mina</span><small>90🪵 20🪨</small></button>
+                        <button onclick="startPlacement('barracks')"><span>⚔️ Cuartel</span><small>150🪵</small></button>
+                        <button onclick="startPlacement('tower')"><span>🗼 Torre</span><small>100🪨</small></button>
+                        <button onclick="startPlacement('wall')"><span>🧱 Muralla</span><small>20🪨</small></button>
+                        <button onclick="startPlacement('market')"><span>🏪 Mercado</span><small>120🪵 50🪙</small></button>
+                        <button onclick="startPlacement('smith')"><span>🔨 Herrería</span><small>100🪵 80⛓️</small></button>
                     </div>
                     <div id="train-menu" class="menu-content">
                         <button onclick="train('villager')"><span>👷 Aldeano</span><small>50🍖</small></button>
@@ -62,6 +77,6 @@
             </div>
         </div>
     </div>
-    <script src="game.js"></script>
+    <script type="module" src="game.js"></script>
 </body>
 </html>
