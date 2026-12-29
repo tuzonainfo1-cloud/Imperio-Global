@@ -12,28 +12,47 @@
         <div id="ui">
             <div id="top-bar">
                 <div id="resources">
-                    <span>🪵 <b id="wood">300</b></span>
-                    <span>🍖 <b id="food">300</b></span>
-                    <span>🪙 <b id="gold">150</b></span>
-                    <span>🪨 <b id="stone">150</b></span>
-                    <span>🏠 <b id="pop">0/10</b></span>
+                    <span>🪵 <b id="wood">400</b></span>
+                    <span>🍖 <b id="food">400</b></span>
+                    <span>🪙 <b id="gold">200</b></span>
+                    <span>🪨 <b id="stone">200</b></span>
+                    <span>⛓️ <b id="iron">100</b></span>
+                    <span>👥 <b id="pop">0/15</b></span>
                 </div>
                 <div id="game-title">⚔️ IMPERIO GLOBAL</div>
-                <div id="enemy-status">👹 Enemigos: <b id="enemy-count">0</b></div>
+                <div id="age-info">🏰 <b id="age-name">Edad Oscura</b></div>
             </div>
             <div id="bottom-panel">
                 <div id="info-panel">
                     <div id="selection-info">Nada seleccionado</div>
                     <div id="status-msg"></div>
                 </div>
-                <div id="build-menu">
-                    <button onclick="build('house')">🏠 Casa<br><small>50🪵 +5 pop</small></button>
-                    <button onclick="build('farm')">🌾 Granja<br><small>60🪵</small></button>
-                    <button onclick="build('barracks')">⚔️ Cuartel<br><small>150🪵</small></button>
-                    <button onclick="build('tower')">🗼 Torre<br><small>100🪨</small></button>
-                    <button onclick="train('villager')">👷 Aldeano<br><small>50🍖</small></button>
-                    <button onclick="train('soldier')">🗡️ Soldado<br><small>60🍖 20🪙</small></button>
-                    <button onclick="train('archer')">🏹 Arquero<br><small>40🪵 30🪙</small></button>
+                <div id="action-panel">
+                    <div id="category-tabs">
+                        <button class="tab active" onclick="switchTab('build')">🏗️ Construir</button>
+                        <button class="tab" onclick="switchTab('train')">⚔️ Entrenar</button>
+                        <button class="tab" onclick="switchTab('upgrade')">⬆️ Mejoras</button>
+                    </div>
+                    <div id="build-menu" class="menu-content active">
+                        <button onclick="startPlacement('house')">🏠 Casa<br><small>50🪵</small></button>
+                        <button onclick="startPlacement('farm')">🌾 Granja<br><small>60🪵</small></button>
+                        <button onclick="startPlacement('barracks')">⚔️ Cuartel<br><small>150🪵</small></button>
+                        <button onclick="startPlacement('tower')">🗼 Torre<br><small>100🪨</small></button>
+                        <button onclick="startPlacement('wall')">🧱 Muralla<br><small>20🪨</small></button>
+                        <button onclick="startPlacement('market')">🏪 Mercado<br><small>120🪵 50🪙</small></button>
+                        <button onclick="startPlacement('smith')">🔨 Herrería<br><small>100🪵 80⛓️</small></button>
+                    </div>
+                    <div id="train-menu" class="menu-content">
+                        <button onclick="train('villager')">👷 Aldeano<br><small>50🍖</small></button>
+                        <button onclick="train('soldier')">🗡️ Espadachín<br><small>60🍖 20🪙</small></button>
+                        <button onclick="train('archer')">🏹 Arquero<br><small>40🪵 30🪙</small></button>
+                        <button onclick="train('knight')">🐎 Caballero<br><small>80🍖 40🪙 20⛓️</small></button>
+                    </div>
+                    <div id="upgrade-menu" class="menu-content">
+                        <button onclick="upgradeAge()">🏰 Avanzar Edad<br><small id="age-cost">200🍖 100🪙</small></button>
+                        <button onclick="upgradeTech('attack')">⚔️ +2 Ataque<br><small>100🪙 50⛓️</small></button>
+                        <button onclick="upgradeTech('defense')">🛡️ +2 Defensa<br><small>100🪨 50⛓️</small></button>
+                    </div>
                 </div>
             </div>
         </div>
