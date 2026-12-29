@@ -1,6 +1,6 @@
 // ============================================================
-// IMPERIO GLOBAL - RTS 2D Pixel Art (Fase 3)
-// Combate, IA enemiga, recolección real y victoria/derrota
+// IMPERIO GLOBAL - Fase 4: Colocación manual, control directo,
+// mapa detallado, más recursos, edades, mejoras e interfaz
 // ============================================================
 
 const canvas = document.getElementById('game-canvas');
@@ -10,47 +10,85 @@ function resize() { W = canvas.width = window.innerWidth; H = canvas.height = wi
 window.addEventListener('resize', resize);
 resize();
 
-const TILE_W = 64, TILE_H = 32, MAP_SIZE = 24;
+const TILE_W = 64, TILE_H = 32, MAP_SIZE = 32;
 const ISO_ORIGIN_X = () => W / 2;
-const ISO_ORIGIN_Y = () => 80;
+const ISO_ORIGIN_Y = () => 60;
 
 const game = {
-    resources: { wood: 300, food: 300, gold: 150, stone: 150 },
+    resources: { wood: 400, food: 400, gold: 200, stone: 200, iron: 100 },
     buildings: [],
     units: [],
     selected: [],
     camera: { x: 0, y: 0 },
     gameOver: false,
-    playerPop: 0,
-    maxPop: 10,
-    enemyPop: 0,
-    aiTimer: 0,
-    msgTimer: 0,
+    placing: null, // tipo de edificio a colocar
+    mouseWorld: { x: 0, y: 0 },
+    dragStart: null, dragEnd: null, isDragging: false,
+    age: 0, // 0 Oscura, 1 Feudal, 2 Imperial
+    attackBonus: 0, defenseBonus: 0,
+    playerPop: 0, maxPop: 15,
+    aiTimer: 0, msgTimer: 0,
+    enemyCount: 0,
 };
+
+const AGE_NAMES = ['Edad Oscura', 'Edad Feudal', 'Edad Imperial'];
+const AGE_COSTS = [
+    { food: 200, gold: 100 },
+    { food: 400, gold: 200, iron: 100 }
+];
 
 const map = [];
 for (let y = 0; y < MAP_SIZE; y++) {
     map[y] = [];
-    for (let x = 0; x < MAP_SIZE; x++) map[y][x] = { terrain: 0, resource: null };
+    for (let x = 0; x < MAP_SIZE; x++) map[y][x] = { terrain: 'grass', resource: null, variant: Math.floor(Math.random() * 3) };
 }
 
-// Generar recursos (bosques, oro, piedra)
-(function generateResources() {
+// Generar río, caminos y recursos
+(function generateMap() {
+    // Río diagonal
+    for (let i = 0; i < MAP_SIZE; i++) {
+        const rx = Math.floor(MAP_SIZE * 0.35 + i * 0.3);
+        const ry = i;
+        if (rx >= 0 && rx < MAP_SIZE && ry >= 0 && ry < MAP_SIZE) {
+            map[ry][rx].terrain = 'water';
+            if (rx + 1 < MAP_SIZE) map[ry][rx + 1].terrain = 'water';
+        }
+    }
+    // Puentes (tierra sobre agua)
+    [6, 16, 25].forEach(y => {
+        for (let x = 0; x < MAP_SIZE; x++) {
+            if (map[y][x].terrain === 'water') {
+                map[y][x].terrain = 'bridge';
+                map[y][x].resource = null;
+            }
+        }
+    });
+    // Caminos desde centro a bases
+    const c = Math.floor(MAP_SIZE / 2);
+    for (let i = -4; i <= 4; i++) {
+        if (map[c][c + i]?.terrain === 'grass') map[c][c + i].terrain = 'path';
+        if (map[c + i]?.[c]?.terrain === 'grass') map[c + i][c].terrain = 'path';
+    }
+    // Recursos
     const place = (type, amount, count) => {
         let placed = 0;
         while (placed < count) {
             const x = Math.floor(Math.random() * MAP_SIZE);
             const y = Math.floor(Math.random() * MAP_SIZE);
-            if (Math.abs(x - MAP_SIZE/2) < 3 && Math.abs(y - MAP_SIZE/2) < 3) continue;
+            const t = map[y][x].terrain;
+            if (t === 'water' || t === 'bridge' || t === 'path') continue;
+            if (Math.abs(x - c) < 3 && Math.abs(y - c) < 3) continue;
             if (Math.abs(x - (MAP_SIZE - 4)) < 2 && Math.abs(y - (MAP_SIZE - 4)) < 2) continue;
             if (map[y][x].resource) continue;
             map[y][x].resource = { type, amount };
             placed++;
         }
     };
-    place('wood', 100, 70);
-    place('gold', 200, 15);
-    place('stone', 150, 15);
+    place('wood', 120, 110);
+    place('gold', 250, 20);
+    place('stone', 200, 20);
+    place('iron', 180, 15);
+    place('berry', 80, 25);
 })();
 
 function isoToScreen(x, y) {
@@ -68,49 +106,77 @@ function screenToIso(sx, sy) {
 }
 
 // ---------- DIBUJO PIXEL ART ----------
-function drawTree(sx, sy) {
+function drawTree(sx, sy, variant) {
     ctx.fillStyle = '#5a3a1a'; ctx.fillRect(sx - 2, sy - 14, 4, 14);
-    ctx.fillStyle = '#1e5a1e'; ctx.fillRect(sx - 10, sy - 34, 20, 20);
-    ctx.fillStyle = '#2d7a2d'; ctx.fillRect(sx - 6, sy - 40, 12, 10);
-    ctx.fillStyle = '#3d8a3d'; ctx.fillRect(sx - 2, sy - 44, 6, 6);
+    const c1 = variant === 0 ? '#1e5a1e' : variant === 1 ? '#2a6a1e' : '#1a4a2a';
+    const c2 = variant === 0 ? '#2d7a2d' : variant === 1 ? '#3d8a2d' : '#2a6a3a';
+    ctx.fillStyle = c1; ctx.fillRect(sx - 10, sy - 34, 20, 20);
+    ctx.fillStyle = c2; ctx.fillRect(sx - 6, sy - 40, 12, 10);
+    ctx.fillRect(sx - 2, sy - 44, 6, 6);
 }
 function drawGold(sx, sy) {
-    ctx.fillStyle = '#8a6a2a'; ctx.fillRect(sx - 10, sy - 10, 20, 10);
-    ctx.fillStyle = '#ffd700'; ctx.fillRect(sx - 6, sy - 16, 4, 4); ctx.fillRect(sx + 2, sy - 14, 4, 4); ctx.fillRect(sx - 2, sy - 20, 4, 4);
+    ctx.fillStyle = '#6a5a2a'; ctx.fillRect(sx - 12, sy - 10, 24, 12);
+    ctx.fillStyle = '#ffd700'; ctx.fillRect(sx - 8, sy - 16, 4, 4); ctx.fillRect(sx + 2, sy - 14, 4, 4); ctx.fillRect(sx - 2, sy - 20, 4, 4);
 }
 function drawStone(sx, sy) {
-    ctx.fillStyle = '#666'; ctx.fillRect(sx - 10, sy - 10, 20, 10);
-    ctx.fillStyle = '#999'; ctx.fillRect(sx - 6, sy - 16, 6, 6); ctx.fillRect(sx + 2, sy - 14, 6, 6);
+    ctx.fillStyle = '#5a5a5a'; ctx.fillRect(sx - 12, sy - 10, 24, 12);
+    ctx.fillStyle = '#999'; ctx.fillRect(sx - 8, sy - 16, 6, 6); ctx.fillRect(sx + 2, sy - 14, 6, 6);
+}
+function drawIron(sx, sy) {
+    ctx.fillStyle = '#3a3a4a'; ctx.fillRect(sx - 12, sy - 10, 24, 12);
+    ctx.fillStyle = '#8a9aaa'; ctx.fillRect(sx - 8, sy - 16, 5, 5); ctx.fillRect(sx + 2, sy - 14, 5, 5);
+}
+function drawBerry(sx, sy) {
+    ctx.fillStyle = '#2a5a2a'; ctx.fillRect(sx - 8, sy - 12, 16, 12);
+    ctx.fillStyle = '#d02040';
+    ctx.fillRect(sx - 5, sy - 14, 3, 3); ctx.fillRect(sx + 2, sy - 12, 3, 3); ctx.fillRect(sx - 1, sy - 18, 3, 3);
+}
+function drawWater(sx, sy) {
+    ctx.fillStyle = '#1a4a7a'; ctx.fillRect(sx - TILE_W / 2, sy - TILE_H / 2, TILE_W, TILE_H / 2);
+    ctx.fillStyle = '#2a6aaa'; ctx.fillRect(sx - TILE_W / 2 + 10, sy - 6, 12, 2);
+    ctx.fillRect(sx - 4, sy - 2, 16, 2);
 }
 
 function drawBuilding(b, sx, sy) {
-    const teamColor = b.owner === 'enemy' ? '#a00' : '#d4af37';
+    const team = b.owner === 'enemy' ? '#a02020' : '#d4af37';
+    const base = b.owner === 'enemy' ? '#5a3a3a' : '#7a5a3a';
+    const roof = b.owner === 'enemy' ? '#601010' : '#8b2a1a';
     if (b.type === 'house') {
-        ctx.fillStyle = b.owner === 'enemy' ? '#553333' : '#6b4a2a'; ctx.fillRect(sx - 18, sy - 26, 36, 26);
-        ctx.fillStyle = b.owner === 'enemy' ? '#601010' : '#a03020'; ctx.fillRect(sx - 22, sy - 34, 44, 10);
-        ctx.fillStyle = teamColor; ctx.fillRect(sx - 4, sy - 14, 8, 8);
+        ctx.fillStyle = base; ctx.fillRect(sx - 18, sy - 26, 36, 26);
+        ctx.fillStyle = roof; ctx.fillRect(sx - 22, sy - 34, 44, 10);
+        ctx.fillStyle = team; ctx.fillRect(sx - 4, sy - 14, 8, 8);
     } else if (b.type === 'farm') {
         ctx.fillStyle = '#8a7a3a'; ctx.fillRect(sx - 20, sy - 8, 40, 16);
         ctx.fillStyle = b.owner === 'enemy' ? '#aa8020' : '#d4b020';
         for (let i = -16; i <= 16; i += 8) ctx.fillRect(sx + i, sy - 12, 4, 12);
     } else if (b.type === 'barracks') {
-        ctx.fillStyle = b.owner === 'enemy' ? '#553333' : '#555'; ctx.fillRect(sx - 24, sy - 34, 48, 34);
+        ctx.fillStyle = base; ctx.fillRect(sx - 24, sy - 34, 48, 34);
         ctx.fillStyle = '#333'; ctx.fillRect(sx - 26, sy - 40, 52, 8);
-        ctx.fillStyle = teamColor; ctx.fillRect(sx - 4, sy - 18, 8, 18);
+        ctx.fillStyle = team; ctx.fillRect(sx - 4, sy - 18, 8, 18);
     } else if (b.type === 'tower') {
-        ctx.fillStyle = b.owner === 'enemy' ? '#553333' : '#666'; ctx.fillRect(sx - 12, sy - 44, 24, 44);
+        ctx.fillStyle = b.owner === 'enemy' ? '#5a4a4a' : '#666'; ctx.fillRect(sx - 12, sy - 44, 24, 44);
         ctx.fillStyle = '#444'; ctx.fillRect(sx - 16, sy - 50, 32, 8);
-        ctx.fillStyle = teamColor; ctx.fillRect(sx - 3, sy - 30, 6, 6);
+        ctx.fillStyle = team; ctx.fillRect(sx - 3, sy - 30, 6, 6);
         ctx.fillStyle = '#ddd'; ctx.fillRect(sx - 1, sy - 60, 2, 10);
         ctx.fillStyle = '#a00'; ctx.fillRect(sx + 1, sy - 60, 8, 5);
+    } else if (b.type === 'wall') {
+        ctx.fillStyle = b.owner === 'enemy' ? '#5a4a4a' : '#777'; ctx.fillRect(sx - 16, sy - 18, 32, 18);
+        ctx.fillStyle = '#555'; ctx.fillRect(sx - 16, sy - 22, 8, 4); ctx.fillRect(sx, sy - 22, 8, 4);
+    } else if (b.type === 'market') {
+        ctx.fillStyle = base; ctx.fillRect(sx - 26, sy - 30, 52, 30);
+        ctx.fillStyle = '#c03030'; ctx.fillRect(sx - 30, sy - 40, 60, 12);
+        ctx.fillStyle = '#ffd700'; ctx.fillRect(sx - 6, sy - 18, 12, 8);
+    } else if (b.type === 'smith') {
+        ctx.fillStyle = '#444'; ctx.fillRect(sx - 22, sy - 30, 44, 30);
+        ctx.fillStyle = '#ff6600'; ctx.fillRect(sx - 6, sy - 20, 12, 10);
+        ctx.fillStyle = '#888'; ctx.fillRect(sx - 26, sy - 36, 52, 8);
     } else if (b.type === 'towncenter') {
-        ctx.fillStyle = b.owner === 'enemy' ? '#553333' : '#7a5a3a'; ctx.fillRect(sx - 34, sy - 46, 68, 46);
-        ctx.fillStyle = b.owner === 'enemy' ? '#601010' : '#8b2a1a'; ctx.fillRect(sx - 40, sy - 58, 80, 14);
-        ctx.fillStyle = teamColor; ctx.fillRect(sx - 6, sy - 26, 12, 12);
+        ctx.fillStyle = base; ctx.fillRect(sx - 34, sy - 46, 68, 46);
+        ctx.fillStyle = roof; ctx.fillRect(sx - 40, sy - 58, 80, 14);
+        ctx.fillStyle = team; ctx.fillRect(sx - 6, sy - 26, 12, 12);
         ctx.fillStyle = '#333'; ctx.fillRect(sx - 2, sy - 60, 4, 16);
         ctx.fillStyle = b.owner === 'enemy' ? '#f00' : '#d4af37'; ctx.fillRect(sx + 2, sy - 60, 10, 6);
     }
-    // Barra de vida de edificio
     if (b.hp < b.maxHp) {
         ctx.fillStyle = '#000'; ctx.fillRect(sx - 24, sy - 54, 48, 4);
         ctx.fillStyle = b.owner === 'enemy' ? '#f00' : '#0f0';
@@ -137,11 +203,17 @@ function drawUnit(u, sx, sy) {
         ctx.fillStyle = isEnemy ? '#f00' : '#3a6a3a'; ctx.fillRect(sx - 5, sy - 9 + bob, 10, 5);
         ctx.fillStyle = '#f0d0a0'; ctx.fillRect(sx - 3, sy - 21 + bob, 6, 5);
         ctx.fillStyle = '#8b5a2b'; ctx.fillRect(sx + 6, sy - 18 + bob, 2, 10);
+    } else if (u.type === 'knight') {
+        ctx.fillStyle = isEnemy ? '#664444' : '#555'; ctx.fillRect(sx - 8, sy - 20 + bob, 16, 14);
+        ctx.fillStyle = isEnemy ? '#f00' : '#d4af37'; ctx.fillRect(sx - 8, sy - 12 + bob, 16, 4);
+        ctx.fillStyle = '#ccc'; ctx.fillRect(sx - 5, sy - 26 + bob, 10, 6);
+        // Lanza
+        ctx.fillStyle = '#ddd'; ctx.fillRect(sx + 9, sy - 30 + bob, 2, 22);
     }
     if (u.hp < u.maxHp) {
-        ctx.fillStyle = '#000'; ctx.fillRect(sx - 8, sy - 28, 16, 3);
+        ctx.fillStyle = '#000'; ctx.fillRect(sx - 8, sy - 30, 16, 3);
         ctx.fillStyle = isEnemy ? '#f00' : '#0f0';
-        ctx.fillRect(sx - 8, sy - 28, 16 * (u.hp / u.maxHp), 3);
+        ctx.fillRect(sx - 8, sy - 30, 16 * (u.hp / u.maxHp), 3);
     }
 }
 
@@ -151,26 +223,32 @@ function createVillager(x, y, owner = 'player') {
     game.units.push({
         id: nextId++, type: 'villager', owner, x, y, tx: x, ty: y,
         speed: 2.5, state: 'idle', carry: 0, carryType: null,
-        targetResource: null, maxHp: 30, hp: 30, selected: false,
-        attack: 3, range: 0.8, cooldown: 0
+        maxHp: 30, hp: 30, selected: false, attack: 3, range: 0.8, cooldown: 0
     });
 }
 function createSoldier(x, y, owner = 'player') {
     game.units.push({
         id: nextId++, type: 'soldier', owner, x, y, tx: x, ty: y,
         speed: 2.0, state: 'idle', maxHp: 60, hp: 60, selected: false,
-        attack: 10, range: 1.0, cooldown: 0
+        attack: 10 + (owner === 'player' ? game.attackBonus : 0), range: 1.0, cooldown: 0
     });
 }
 function createArcher(x, y, owner = 'player') {
     game.units.push({
         id: nextId++, type: 'archer', owner, x, y, tx: x, ty: y,
         speed: 2.2, state: 'idle', maxHp: 40, hp: 40, selected: false,
-        attack: 8, range: 4.0, cooldown: 0
+        attack: 8 + (owner === 'player' ? game.attackBonus : 0), range: 4.5, cooldown: 0
+    });
+}
+function createKnight(x, y, owner = 'player') {
+    game.units.push({
+        id: nextId++, type: 'knight', owner, x, y, tx: x, ty: y,
+        speed: 3.0, state: 'idle', maxHp: 90, hp: 90, selected: false,
+        attack: 15 + (owner === 'player' ? game.attackBonus : 0), range: 1.0, cooldown: 0
     });
 }
 function createBuilding(type, x, y, owner = 'player') {
-    const hpMap = { house: 80, farm: 60, barracks: 200, tower: 250, towncenter: 500 };
+    const hpMap = { house: 80, farm: 60, barracks: 220, tower: 280, wall: 150, market: 180, smith: 200, towncenter: 600 };
     game.buildings.push({
         id: nextId++, type, owner, x, y, maxHp: hpMap[type], hp: hpMap[type], selected: false
     });
@@ -182,9 +260,9 @@ createBuilding('towncenter', center, center, 'player');
 createVillager(center + 1, center);
 createVillager(center + 1, center + 1);
 createVillager(center, center + 1);
+createVillager(center - 1, center + 1);
 createSoldier(center - 1, center);
 
-// Base enemiga
 const ex = MAP_SIZE - 4, ey = MAP_SIZE - 4;
 createBuilding('towncenter', ex, ey, 'enemy');
 createBuilding('barracks', ex - 2, ey, 'enemy');
@@ -200,63 +278,50 @@ function update(dt) {
     if (game.gameOver) return;
     const now = performance.now();
 
-    // Recolección real de aldeanos
+    // Recolección de aldeanos
     game.units.forEach(u => {
         if (u.type !== 'villager') return;
         if (u.owner === 'player') {
-            // Buscar recurso más cercano si está idle
             if (u.state === 'idle') {
                 let best = null, bestDist = 999;
                 for (let y = 0; y < MAP_SIZE; y++) for (let x = 0; x < MAP_SIZE; x++) {
                     const r = map[y][x].resource;
-                    if (r && r.amount > 0) {
+                    if (r && r.amount > 0 && (r.type === 'wood' || r.type === 'gold' || r.type === 'stone' || r.type === 'iron' || r.type === 'berry')) {
                         const d = Math.hypot(x - u.x, y - u.y);
                         if (d < bestDist) { bestDist = d; best = { x, y, type: r.type }; }
                     }
                 }
-                if (best) {
-                    u.targetResource = best;
-                    u.tx = best.x; u.ty = best.y;
-                    u.state = 'toResource';
-                }
+                if (best) { u.tx = best.x; u.ty = best.y; u.state = 'toResource'; }
             } else if (u.state === 'toResource') {
                 const d = Math.hypot(u.tx - u.x, u.ty - u.y);
-                if (d < 0.5) {
-                    // Extraer
+                if (d < 0.6) {
                     const r = map[Math.floor(u.ty)]?.[Math.floor(u.tx)]?.resource;
                     if (r && r.amount > 0) {
-                        const take = Math.min(10, r.amount);
-                        r.amount -= take;
-                        u.carry = take; u.carryType = r.type;
+                        const take = Math.min(12, r.amount);
+                        r.amount -= take; u.carry = take; u.carryType = r.type;
                         if (r.amount <= 0) map[Math.floor(u.ty)][Math.floor(u.tx)].resource = null;
                         u.state = 'returning';
                         const tc = game.buildings.find(b => b.type === 'towncenter' && b.owner === 'player');
                         if (tc) { u.tx = tc.x; u.ty = tc.y; }
-                    } else {
-                        u.state = 'idle';
-                    }
+                    } else u.state = 'idle';
                 }
             } else if (u.state === 'returning') {
                 const tc = game.buildings.find(b => b.type === 'towncenter' && b.owner === 'player');
                 if (!tc) return;
-                const d = Math.hypot(tc.x - u.x, tc.y - u.y);
-                if (d < 1.0) {
-                    game.resources[u.carryType] += u.carry;
-                    u.carry = 0; u.carryType = null;
-                    u.state = 'idle';
+                if (Math.hypot(tc.x - u.x, tc.y - u.y) < 1.2) {
+                    if (u.carryType === 'berry') game.resources.food += u.carry;
+                    else if (u.carryType === 'wood') game.resources.wood += u.carry;
+                    else if (u.carryType === 'gold') game.resources.gold += u.carry;
+                    else if (u.carryType === 'stone') game.resources.stone += u.carry;
+                    else if (u.carryType === 'iron') game.resources.iron += u.carry;
+                    u.carry = 0; u.carryType = null; u.state = 'idle';
                     updateUI();
                 }
             }
-        } else {
-            // Aldeanos enemigos generan recursos pasivamente
-            if (now - resourceAccum > 2000) {
-                u.carry = (u.carry || 0) + 5;
-            }
         }
     });
-    if (now - resourceAccum > 2000) resourceAccum = now;
 
-    // Movimiento de unidades
+    // Movimiento
     game.units.forEach(u => {
         const dx = u.tx - u.x, dy = u.ty - u.y;
         const dist = Math.hypot(dx, dy);
@@ -267,7 +332,7 @@ function update(dt) {
         }
     });
 
-    // Combate: soldados y arqueros atacan enemigos cercanos
+    // Combate
     const targets = [...game.units, ...game.buildings];
     game.units.forEach(u => {
         if (u.type === 'villager') return;
@@ -280,40 +345,31 @@ function update(dt) {
         });
         if (enemy) {
             enemy.hp -= u.attack;
-            u.cooldown = now + 1000;
+            u.cooldown = now + 900;
             if (enemy.hp <= 0) {
-                // Eliminar
                 if (game.units.includes(enemy)) game.units.splice(game.units.indexOf(enemy), 1);
                 else if (game.buildings.includes(enemy)) game.buildings.splice(game.buildings.indexOf(enemy), 1);
             }
-        } else {
-            // Perseguir al enemigo más cercano si no está en rango
-            if (u.owner === 'enemy') {
-                const tc = game.buildings.find(b => b.type === 'towncenter' && b.owner === 'player');
-                if (tc) {
-                    const d = Math.hypot(tc.x - u.x, tc.y - u.y);
-                    if (d > 2) { u.tx = tc.x; u.ty = tc.y; u.state = 'moving'; }
-                }
-            }
+        } else if (u.owner === 'enemy') {
+            const tc = game.buildings.find(b => b.type === 'towncenter' && b.owner === 'player');
+            if (tc && Math.hypot(tc.x - u.x, tc.y - u.y) > 2) { u.tx = tc.x; u.ty = tc.y; u.state = 'moving'; }
         }
     });
 
-    // IA enemiga: cada 8 segundos entrena unidades y ataca
+    // IA enemiga
     game.aiTimer += dt;
     if (game.aiTimer > 8000) {
         game.aiTimer = 0;
         const enemyTC = game.buildings.find(b => b.type === 'towncenter' && b.owner === 'enemy');
         if (enemyTC) {
-            if (Math.random() < 0.5) createSoldier(enemyTC.x - 1, enemyTC.y, 'enemy');
-            else createArcher(enemyTC.x - 1, enemyTC.y, 'enemy');
-            const enemyBarracks = game.buildings.find(b => b.type === 'barracks' && b.owner === 'enemy');
-            if (enemyBarracks && Math.random() < 0.3) {
-                createSoldier(enemyBarracks.x, enemyBarracks.y - 1, 'enemy');
-            }
+            const r = Math.random();
+            if (r < 0.4) createSoldier(enemyTC.x - 1, enemyTC.y, 'enemy');
+            else if (r < 0.7) createArcher(enemyTC.x - 1, enemyTC.y, 'enemy');
+            else createKnight(enemyTC.x - 1, enemyTC.y, 'enemy');
         }
     }
 
-    // Condición de victoria/derrota
+    // Victoria/derrota
     const playerTC = game.buildings.find(b => b.type === 'towncenter' && b.owner === 'player');
     const enemyTC = game.buildings.find(b => b.type === 'towncenter' && b.owner === 'enemy');
     if (!playerTC) { game.gameOver = true; showEndMessage('💀 DERROTA - Tu centro urbano ha caído'); }
@@ -321,58 +377,83 @@ function update(dt) {
 
     // Población
     game.playerPop = game.units.filter(u => u.owner === 'player').length;
-    game.maxPop = 10 + game.buildings.filter(b => b.type === 'house' && b.owner === 'player').length * 5;
+    game.maxPop = 15 + game.buildings.filter(b => b.type === 'house' && b.owner === 'player').length * 5;
     document.getElementById('pop').innerText = `${game.playerPop}/${game.maxPop}`;
-    document.getElementById('enemy-count').innerText = game.units.filter(u => u.owner === 'enemy').length;
+    game.enemyCount = game.units.filter(u => u.owner === 'enemy').length;
 }
 
 function showEndMessage(msg) {
     const div = document.getElementById('status-msg');
     div.innerHTML = msg;
-    div.style.fontSize = '18px';
+    div.style.fontSize = '16px';
     div.style.color = '#ffd700';
     div.style.fontWeight = 'bold';
-    document.getElementById('selection-info').innerHTML = msg;
 }
 
 // ---------- RENDERIZADO ----------
 function render() {
     ctx.clearRect(0, 0, W, H);
     const grad = ctx.createLinearGradient(0, 0, 0, H);
-    grad.addColorStop(0, '#1a2a1a'); grad.addColorStop(1, '#0a150a');
+    grad.addColorStop(0, '#142414'); grad.addColorStop(1, '#0a150a');
     ctx.fillStyle = grad; ctx.fillRect(0, 0, W, H);
 
+    // Mapa
     for (let y = 0; y < MAP_SIZE; y++) {
         for (let x = 0; x < MAP_SIZE; x++) {
             const p = isoToScreen(x, y);
+            const tile = map[y][x];
             ctx.beginPath();
             ctx.moveTo(p.x, p.y);
             ctx.lineTo(p.x + TILE_W / 2, p.y + TILE_H / 2);
             ctx.lineTo(p.x, p.y + TILE_H);
             ctx.lineTo(p.x - TILE_W / 2, p.y + TILE_H / 2);
             ctx.closePath();
-            ctx.fillStyle = ((x + y) % 2 === 0) ? '#3d6b35' : '#365e2e';
+            if (tile.terrain === 'water') ctx.fillStyle = '#1a4a7a';
+            else if (tile.terrain === 'bridge') ctx.fillStyle = '#8b6b3d';
+            else if (tile.terrain === 'path') ctx.fillStyle = '#6a5a3a';
+            else ctx.fillStyle = ((x + y + tile.variant) % 3 === 0) ? '#3d6b35' : ((x + y) % 2 === 0 ? '#365e2e' : '#2f5228');
             ctx.fill();
             ctx.strokeStyle = 'rgba(0,0,0,0.12)';
             ctx.stroke();
-            const res = map[y][x].resource;
+
+            const res = tile.resource;
             if (res && res.amount > 0) {
-                if (res.type === 'wood') drawTree(p.x, p.y + TILE_H / 2);
-                else if (res.type === 'gold') drawGold(p.x, p.y + TILE_H / 2);
-                else if (res.type === 'stone') drawStone(p.x, p.y + TILE_H / 2);
+                const sy = p.y + TILE_H / 2;
+                if (res.type === 'wood') drawTree(p.x, sy, tile.variant);
+                else if (res.type === 'gold') drawGold(p.x, sy);
+                else if (res.type === 'stone') drawStone(p.x, sy);
+                else if (res.type === 'iron') drawIron(p.x, sy);
+                else if (res.type === 'berry') drawBerry(p.x, sy);
             }
         }
     }
 
+    // Fantasma de colocación
+    if (game.placing) {
+        const iso = screenToIso(game.mouseWorld.x, game.mouseWorld.y);
+        if (iso.x >= 0 && iso.x < MAP_SIZE && iso.y >= 0 && iso.y < MAP_SIZE) {
+            const p = isoToScreen(iso.x, iso.y);
+            const sy = p.y + TILE_H / 2;
+            ctx.globalAlpha = 0.6;
+            drawBuilding({ type: game.placing, owner: 'player', hp: 100, maxHp: 100 }, p.x, sy);
+            ctx.globalAlpha = 1;
+            ctx.strokeStyle = canPlace(iso.x, iso.y, game.placing) ? '#0f0' : '#f00';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(p.x, p.y); ctx.lineTo(p.x + TILE_W/2, p.y + TILE_H/2);
+            ctx.lineTo(p.x, p.y + TILE_H); ctx.lineTo(p.x - TILE_W/2, p.y + TILE_H/2);
+            ctx.closePath(); ctx.stroke(); ctx.lineWidth = 1;
+        }
+    }
+
+    // Entidades
     const entities = [...game.buildings, ...game.units].sort((a, b) => (a.x + a.y) - (b.x + b.y));
     entities.forEach(e => {
         const p = isoToScreen(e.x, e.y);
         const sy = p.y + TILE_H / 2;
-        if (e.type === 'towncenter' || e.type === 'house' || e.type === 'farm' || e.type === 'barracks' || e.type === 'tower') {
+        if (['towncenter','house','farm','barracks','tower','wall','market','smith'].includes(e.type)) {
             drawBuilding(e, p.x, sy);
-        } else {
-            drawUnit(e, p.x, sy);
-        }
+        } else drawUnit(e, p.x, sy);
         if (e.selected) {
             ctx.strokeStyle = '#0f0'; ctx.lineWidth = 2;
             ctx.beginPath(); ctx.ellipse(p.x, sy, 22, 11, 0, 0, Math.PI * 2); ctx.stroke();
@@ -380,19 +461,29 @@ function render() {
         }
     });
 
+    // Caja de selección
+    if (game.isDragging && game.dragStart && game.dragEnd) {
+        ctx.strokeStyle = '#0f0'; ctx.lineWidth = 1; ctx.setLineDash([4, 4]);
+        ctx.strokeRect(game.dragStart.x, game.dragStart.y, game.dragEnd.x - game.dragStart.x, game.dragEnd.y - game.dragStart.y);
+        ctx.setLineDash([]);
+    }
+
     drawMinimap();
     requestAnimationFrame(render);
 }
 
 function drawMinimap() {
-    const mw = 180, mh = 180, mx = W - mw - 14, my = 50;
-    ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(mx, my, mw, mh);
-    ctx.strokeStyle = '#8b6b3d'; ctx.strokeRect(mx, my, mw, mh);
+    const mw = 200, mh = 200, mx = W - mw - 14, my = 60;
+    ctx.fillStyle = 'rgba(0,0,0,0.75)'; ctx.fillRect(mx, my, mw, mh);
+    ctx.strokeStyle = '#8b6b3d'; ctx.lineWidth = 2; ctx.strokeRect(mx, my, mw, mh); ctx.lineWidth = 1;
     const scale = mw / MAP_SIZE;
     for (let y = 0; y < MAP_SIZE; y++) for (let x = 0; x < MAP_SIZE; x++) {
-        const r = map[y][x].resource;
+        const t = map[y][x];
+        if (t.terrain === 'water') { ctx.fillStyle = '#1a4a7a'; ctx.fillRect(mx + x * scale, my + y * scale, scale, scale); }
+        else if (t.terrain === 'bridge') { ctx.fillStyle = '#8b6b3d'; ctx.fillRect(mx + x * scale, my + y * scale, scale, scale); }
+        const r = t.resource;
         if (r && r.amount > 0) {
-            ctx.fillStyle = r.type === 'wood' ? '#2d7a2d' : r.type === 'gold' ? '#ffd700' : '#999';
+            ctx.fillStyle = r.type === 'wood' ? '#2d7a2d' : r.type === 'gold' ? '#ffd700' : r.type === 'iron' ? '#8a9aaa' : r.type === 'berry' ? '#d02040' : '#999';
             ctx.fillRect(mx + x * scale, my + y * scale, scale, scale);
         }
     }
@@ -408,40 +499,119 @@ function drawMinimap() {
     ctx.strokeRect(mx + mw/2 - scale * 4, my + mh/2 - scale * 4, scale * 8, scale * 8);
 }
 
+// ---------- VALIDACIÓN Y COLOCACIÓN ----------
+function canPlace(x, y, type) {
+    if (x < 0 || x >= MAP_SIZE || y < 0 || y >= MAP_SIZE) return false;
+    const t = map[y][x];
+    if (t.terrain === 'water') return false;
+    if (t.resource) return false;
+    // No superponer con edificios
+    if (game.buildings.some(b => b.x === x && b.y === y)) return false;
+    return true;
+}
+
+window.startPlacement = function(type) {
+    const costs = {
+        house: { wood: 50 }, farm: { wood: 60 }, barracks: { wood: 150 },
+        tower: { stone: 100 }, wall: { stone: 20 }, market: { wood: 120, gold: 50 }, smith: { wood: 100, iron: 80 }
+    };
+    const cost = costs[type];
+    for (const k in cost) if (game.resources[k] < cost[k]) {
+        document.getElementById('status-msg').innerText = '❌ Recursos insuficientes';
+        return;
+    }
+    game.placing = type;
+    document.getElementById('status-msg').innerText = `🖱️ Clic en el mapa para colocar ${type}. Clic derecho para cancelar.`;
+};
+
+function confirmPlacement() {
+    if (!game.placing) return;
+    const iso = screenToIso(game.mouseWorld.x, game.mouseWorld.y);
+    if (!canPlace(iso.x, iso.y, game.placing)) return;
+    const costs = {
+        house: { wood: 50 }, farm: { wood: 60 }, barracks: { wood: 150 },
+        tower: { stone: 100 }, wall: { stone: 20 }, market: { wood: 120, gold: 50 }, smith: { wood: 100, iron: 80 }
+    };
+    const cost = costs[game.placing];
+    for (const k in cost) game.resources[k] -= cost[k];
+    createBuilding(game.placing, iso.x, iso.y, 'player');
+    game.placing = null;
+    updateUI();
+    document.getElementById('status-msg').innerText = '';
+}
+
 // ---------- INTERACCIÓN ----------
+canvas.addEventListener('mousemove', (e) => {
+    const rect = canvas.getBoundingClientRect();
+    game.mouseWorld.x = e.clientX - rect.left;
+    game.mouseWorld.y = e.clientY - rect.top;
+    if (game.isDragging) game.dragEnd = { x: game.mouseWorld.x, y: game.mouseWorld.y };
+});
+
 canvas.addEventListener('mousedown', (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const sx = e.clientX - rect.left, sy = e.clientY - rect.top;
     if (e.button === 0) {
-        const rect = canvas.getBoundingClientRect();
-        const sx = e.clientX - rect.left, sy = e.clientY - rect.top;
-        let closest = null, minDist = 40;
-        [...game.units, ...game.buildings].forEach(ent => {
-            const p = isoToScreen(ent.x, ent.y);
-            const ey = p.y + TILE_H / 2;
-            const d = Math.hypot(sx - p.x, sy - (ey - 15));
-            if (d < minDist) { minDist = d; closest = ent; }
-        });
-        game.units.forEach(u => u.selected = false);
-        game.buildings.forEach(b => b.selected = false);
-        game.selected = closest ? [closest] : [];
-        if (closest) {
-            closest.selected = true;
-            showInfo(closest);
+        if (game.placing) { confirmPlacement(); return; }
+        game.dragStart = { x: sx, y: sy };
+        game.dragEnd = { x: sx, y: sy };
+        game.isDragging = true;
+    }
+});
+
+canvas.addEventListener('mouseup', (e) => {
+    if (e.button !== 0) return;
+    const rect = canvas.getBoundingClientRect();
+    const sx = e.clientX - rect.left, sy = e.clientY - rect.top;
+    if (game.isDragging && game.dragStart) {
+        const dx = Math.abs(sx - game.dragStart.x), dy = Math.abs(sy - game.dragStart.y);
+        if (dx < 6 && dy < 6) {
+            // Clic simple: seleccionar entidad
+            let closest = null, minDist = 40;
+            [...game.units, ...game.buildings].forEach(ent => {
+                const p = isoToScreen(ent.x, ent.y);
+                const ey = p.y + TILE_H / 2;
+                const d = Math.hypot(sx - p.x, sy - (ey - 15));
+                if (d < minDist) { minDist = d; closest = ent; }
+            });
+            game.units.forEach(u => u.selected = false);
+            game.buildings.forEach(b => b.selected = false);
+            game.selected = closest ? [closest] : [];
+            if (closest) { closest.selected = true; showInfo(closest); }
+            else document.getElementById('selection-info').innerText = 'Nada seleccionado';
         } else {
-            document.getElementById('selection-info').innerText = 'Nada seleccionado';
+            // Caja de selección
+            const x1 = Math.min(game.dragStart.x, sx), x2 = Math.max(game.dragStart.x, sx);
+            const y1 = Math.min(game.dragStart.y, sy), y2 = Math.max(game.dragStart.y, sy);
+            game.units.forEach(u => u.selected = false);
+            game.buildings.forEach(b => b.selected = false);
+            game.selected = [];
+            game.units.forEach(u => {
+                if (u.owner !== 'player') return;
+                const p = isoToScreen(u.x, u.y);
+                const ey = p.y + TILE_H / 2;
+                if (p.x >= x1 && p.x <= x2 && ey >= y1 && ey <= y2) {
+                    u.selected = true; game.selected.push(u);
+                }
+            });
+            if (game.selected.length > 0) {
+                document.getElementById('selection-info').innerHTML = `✅ <b>${game.selected.length}</b> unidades seleccionadas`;
+            } else document.getElementById('selection-info').innerText = 'Nada seleccionado';
         }
+        game.isDragging = false;
+        game.dragStart = null; game.dragEnd = null;
     }
 });
 
 canvas.addEventListener('contextmenu', (e) => {
     e.preventDefault();
+    if (game.placing) { game.placing = null; document.getElementById('status-msg').innerText = ''; return; }
     const rect = canvas.getBoundingClientRect();
     const sx = e.clientX - rect.left, sy = e.clientY - rect.top;
     const iso = screenToIso(sx, sy);
     if (iso.x < 0 || iso.x >= MAP_SIZE || iso.y < 0 || iso.y >= MAP_SIZE) return;
 
-    // Buscar enemigo en destino
-    let targetEnemy = null;
-    let minDist = 1.5;
+    let targetEnemy = null, minDist = 1.5;
     [...game.units, ...game.buildings].forEach(t => {
         if (t.owner === 'enemy') {
             const d = Math.hypot(t.x - iso.x, t.y - iso.y);
@@ -449,31 +619,74 @@ canvas.addEventListener('contextmenu', (e) => {
         }
     });
 
+    const res = map[iso.y][iso.x].resource;
     game.units.forEach(u => {
-        if (u.selected) {
+        if (u.selected && u.owner === 'player') {
             if (targetEnemy) {
-                u.tx = targetEnemy.x; u.ty = targetEnemy.y;
+                u.tx = targetEnemy.x; u.ty = targetEnemy.y; u.state = 'moving';
+            } else if (res && u.type === 'villager') {
+                // Asignar recolección manual
+                u.tx = iso.x; u.ty = iso.y; u.state = 'toResource';
             } else {
                 u.tx = iso.x + (Math.random() - 0.5) * 0.5;
                 u.ty = iso.y + (Math.random() - 0.5) * 0.5;
+                u.state = 'moving';
             }
-            if (u.state === 'idle' || u.state === 'returning') u.state = 'moving';
         }
     });
 });
 
-// ---------- FUNCIONES UI ----------
+// ---------- TABS Y MEJORAS ----------
+window.switchTab = function(tab) {
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('.menu-content').forEach(m => m.classList.remove('active'));
+    event.target.classList.add('active');
+    document.getElementById(tab + '-menu').classList.add('active');
+};
+
+window.upgradeAge = function() {
+    if (game.age >= 2) { document.getElementById('status-msg').innerText = '🏰 Ya estás en la Edad Imperial'; return; }
+    const cost = AGE_COSTS[game.age];
+    for (const k in cost) if (game.resources[k] < cost[k]) {
+        document.getElementById('status-msg').innerText = '❌ Recursos insuficientes para avanzar de edad';
+        return;
+    }
+    for (const k in cost) game.resources[k] -= cost[k];
+    game.age++;
+    document.getElementById('age-name').innerText = AGE_NAMES[game.age];
+    if (game.age === 1) document.getElementById('age-cost').innerText = '400🍖 200🪙 100⛓️';
+    else document.getElementById('age-cost').innerText = 'MÁXIMO';
+    updateUI();
+    document.getElementById('status-msg').innerText = `🏰 ¡Has avanzado a ${AGE_NAMES[game.age]}!`;
+};
+
+window.upgradeTech = function(type) {
+    if (type === 'attack') {
+        if (game.resources.gold < 100 || game.resources.iron < 50) { document.getElementById('status-msg').innerText = '❌ Recursos insuficientes'; return; }
+        game.resources.gold -= 100; game.resources.iron -= 50;
+        game.attackBonus += 2;
+        game.units.forEach(u => { if (u.owner === 'player' && u.attack) u.attack += 2; });
+        document.getElementById('status-msg').innerText = '⚔️ Ataque mejorado +2';
+    } else if (type === 'defense') {
+        if (game.resources.stone < 100 || game.resources.iron < 50) { document.getElementById('status-msg').innerText = '❌ Recursos insuficientes'; return; }
+        game.resources.stone -= 100; game.resources.iron -= 50;
+        game.defenseBonus += 2;
+        game.units.forEach(u => { if (u.owner === 'player') u.maxHp += 2; u.hp += 2; });
+        document.getElementById('status-msg').innerText = '🛡️ Defensa mejorada +2';
+    }
+    updateUI();
+};
+
+// ---------- UI ----------
 function showInfo(ent) {
     const info = document.getElementById('selection-info');
     const ownerLabel = ent.owner === 'enemy' ? '👹 Enemigo' : '🟢 Tuyo';
     if (ent.type === 'villager') info.innerHTML = `👷 <b>Aldeano</b> (${ownerLabel})<br>HP: ${ent.hp}/${ent.maxHp}`;
-    else if (ent.type === 'soldier') info.innerHTML = `🗡️ <b>Soldado</b> (${ownerLabel})<br>HP: ${ent.hp}/${ent.maxHp} · ATK ${ent.attack}`;
+    else if (ent.type === 'soldier') info.innerHTML = `🗡️ <b>Espadachín</b> (${ownerLabel})<br>HP: ${ent.hp}/${ent.maxHp} · ATK ${ent.attack}`;
     else if (ent.type === 'archer') info.innerHTML = `🏹 <b>Arquero</b> (${ownerLabel})<br>HP: ${ent.hp}/${ent.maxHp} · ATK ${ent.attack}`;
+    else if (ent.type === 'knight') info.innerHTML = `🐎 <b>Caballero</b> (${ownerLabel})<br>HP: ${ent.hp}/${ent.maxHp} · ATK ${ent.attack}`;
     else if (ent.type === 'towncenter') info.innerHTML = `🏛️ <b>Centro Urbano</b> (${ownerLabel})<br>HP: ${ent.hp}/${ent.maxHp}`;
-    else if (ent.type === 'house') info.innerHTML = `🏠 <b>Casa</b> (${ownerLabel})<br>HP: ${ent.hp}/${ent.maxHp}`;
-    else if (ent.type === 'farm') info.innerHTML = `🌾 <b>Granja</b> (${ownerLabel})<br>HP: ${ent.hp}/${ent.maxHp}`;
-    else if (ent.type === 'barracks') info.innerHTML = `⚔️ <b>Cuartel</b> (${ownerLabel})<br>HP: ${ent.hp}/${ent.maxHp}`;
-    else if (ent.type === 'tower') info.innerHTML = `🗼 <b>Torre</b> (${ownerLabel})<br>HP: ${ent.hp}/${ent.maxHp}`;
+    else info.innerHTML = `🏗️ <b>${ent.type}</b> (${ownerLabel})<br>HP: ${ent.hp}/${ent.maxHp}`;
 }
 
 function updateUI() {
@@ -481,34 +694,19 @@ function updateUI() {
     document.getElementById('food').innerText = Math.floor(game.resources.food);
     document.getElementById('gold').innerText = Math.floor(game.resources.gold);
     document.getElementById('stone').innerText = Math.floor(game.resources.stone);
+    document.getElementById('iron').innerText = Math.floor(game.resources.iron);
 }
-
-window.build = function(type) {
-    const costs = {
-        house: { wood: 50 }, farm: { wood: 60 }, barracks: { wood: 150 }, tower: { stone: 100 }
-    };
-    const cost = costs[type];
-    for (const k in cost) if (game.resources[k] < cost[k]) return;
-    for (const k in cost) game.resources[k] -= cost[k];
-    updateUI();
-    const tc = game.buildings.find(b => b.type === 'towncenter' && b.owner === 'player');
-    if (!tc) return;
-    const bx = Math.max(0, Math.min(MAP_SIZE - 1, tc.x + Math.floor(Math.random() * 5 - 2)));
-    const by = Math.max(0, Math.min(MAP_SIZE - 1, tc.y + Math.floor(Math.random() * 5 - 2)));
-    createBuilding(type, bx, by, 'player');
-};
 
 window.train = function(type) {
     const tc = game.buildings.find(b => b.type === 'towncenter' && b.owner === 'player');
     if (!tc) return;
     if (game.playerPop >= game.maxPop) {
-        document.getElementById('status-msg').innerText = '⚠️ Población máxima alcanzada. Construye casas.';
+        document.getElementById('status-msg').innerText = '⚠️ Población máxima. Construye casas.';
         return;
     }
     if (type === 'villager') {
         if (game.resources.food < 50) return;
-        game.resources.food -= 50;
-        createVillager(tc.x + (Math.random() - 0.5), tc.y + 1, 'player');
+        game.resources.food -= 50; createVillager(tc.x + (Math.random() - 0.5), tc.y + 1, 'player');
     } else if (type === 'soldier') {
         if (game.resources.food < 60 || game.resources.gold < 20) return;
         game.resources.food -= 60; game.resources.gold -= 20;
@@ -517,6 +715,11 @@ window.train = function(type) {
         if (game.resources.wood < 40 || game.resources.gold < 30) return;
         game.resources.wood -= 40; game.resources.gold -= 30;
         createArcher(tc.x + (Math.random() - 0.5), tc.y + 1, 'player');
+    } else if (type === 'knight') {
+        if (game.age < 1) { document.getElementById('status-msg').innerText = '🐎 Necesitas Edad Feudal para Caballeros'; return; }
+        if (game.resources.food < 80 || game.resources.gold < 40 || game.resources.iron < 20) return;
+        game.resources.food -= 80; game.resources.gold -= 40; game.resources.iron -= 20;
+        createKnight(tc.x + (Math.random() - 0.5), tc.y + 1, 'player');
     }
     updateUI();
 };
