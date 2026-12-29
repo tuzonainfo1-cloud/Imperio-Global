@@ -1,0 +1,23 @@
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { background: #1a1a1a; overflow: hidden; font-family: 'Courier New', monospace; }
+#game-container { position: relative; width: 100vw; height: 100vh; }
+canvas { display: block; image-rendering: pixelated; }
+#ui {
+    position: absolute; top: 0; left: 0; width: 100%;
+    pointer-events: none;
+}
+#resources {
+    display: flex; gap: 20px; padding: 10px 20px;
+    background: rgba(0,0,0,0.7); color: #ffd700;
+    font-size: 16px; pointer-events: auto;
+}
+#build-menu {
+    position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%);
+    display: flex; gap: 10px; pointer-events: auto;
+}
+#build-menu button {
+    background: #3a2a1a; color: #ffd700; border: 2px solid #8b6b3d;
+    padding: 10px 15px; cursor: pointer; font-family: inherit;
+    image-rendering: pixelated;
+}
+#build-menu button:hover { background: #5a3a1a; }
