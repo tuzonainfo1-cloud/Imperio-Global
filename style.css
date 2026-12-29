@@ -10,9 +10,11 @@ canvas { display: block; image-rendering: pixelated; cursor: crosshair; }
     padding: 8px 16px; background: linear-gradient(#2a1a0a, #1a0f05);
     border-bottom: 2px solid #8b6b3d; pointer-events: auto;
 }
-#resources { display: flex; gap: 18px; color: #ffd700; font-size: 15px; }
+#resources { display: flex; gap: 18px; color: #ffd700; font-size: 15px; flex-wrap: wrap; }
 #resources b { color: #fff; }
 #game-title { color: #d4af37; font-weight: bold; letter-spacing: 2px; text-shadow: 1px 1px 0 #000; }
+#enemy-status { color: #ff5555; font-size: 14px; }
+#enemy-status b { color: #fff; }
 
 #bottom-panel {
     position: absolute; bottom: 0; left: 0; width: 100%;
@@ -24,6 +26,8 @@ canvas { display: block; image-rendering: pixelated; cursor: crosshair; }
     padding: 10px 14px; color: #e0d0a0; font-size: 13px;
     min-width: 220px; pointer-events: auto;
 }
+#status-msg { color: #7fff7f; font-size: 11px; margin-top: 4px; }
+
 #build-menu { display: flex; gap: 6px; pointer-events: auto; flex-wrap: wrap; justify-content: flex-end; max-width: 70%; }
 #build-menu button {
     background: #3a2a1a; color: #ffd700; border: 2px solid #8b6b3d;
