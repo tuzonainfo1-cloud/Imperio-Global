@@ -1,7 +1,7 @@
 * { margin: 0; padding: 0; box-sizing: border-box; }
 body { background: #0d0d0d; overflow: hidden; font-family: 'Courier New', monospace; user-select: none; }
 #game-container { position: relative; width: 100vw; height: 100vh; }
-canvas { display: block; image-rendering: pixelated; cursor: crosshair; }
+canvas { display: block; width: 100%; height: 100%; }
 
 #ui { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 10; }
 
@@ -25,6 +25,21 @@ canvas { display: block; image-rendering: pixelated; cursor: crosshair; }
 #age-info { color: #d4af37; }
 #age-info b, #enemy-info b { color: #fff; }
 #enemy-info { color: #9fdf9f; }
+
+#camera-controls {
+    position: absolute; top: 58px; left: 14px;
+    display: flex; gap: 6px; align-items: center; pointer-events: auto;
+}
+#camera-controls button {
+    background: linear-gradient(180deg, #4e381d, #2c1d0b);
+    color: #ffd700; border: 2px solid #8b6b3d; padding: 4px 10px;
+    font-family: inherit; font-size: 12px; cursor: pointer; border-radius: 3px;
+}
+#camera-controls button:hover { border-color: #ffd700; background: #5a4022; }
+#zoom-indicator {
+    background: rgba(0,0,0,0.6); color: #e0d0a0; font-size: 11px;
+    padding: 3px 8px; border: 1px solid #6b5230; border-radius: 3px;
+}
 
 #bottom-panel {
     position: absolute; bottom: 0; left: 0; width: 100%;
